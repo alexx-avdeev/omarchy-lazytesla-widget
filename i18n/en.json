@@ -59,5 +59,19 @@
   "failed.limit": "That didn't work, and the charge limit was left at %1%.",
   "sentry": "Sentry",
   "action.sentryOn": "Sentry on",
-  "action.sentryOff": "Sentry off"
+  "action.sentryOff": "Sentry off",
+  "organize.title": "Organize cars",
+  "organize.tooltip": "Reorder or hide cars",
+  "organize.done": "Done",
+  "organize.hint": "The first car shown is the one in the bar, unless you picked another in settings. A hidden car is not woken or changed; it just isn't listed.",
+  "organize.hidden": "Hidden",
+  "organize.up": "Move up",
+  "organize.down": "Move down",
+  "organize.show": "Show",
+  "organize.hide": "Hide",
+  "organize.allHidden": "Every car is hidden. Use the button above to show one.",
+  "organize.count": {
+    "one": "%1 car hidden",
+    "other": "%1 cars hidden"
+  }
 }
