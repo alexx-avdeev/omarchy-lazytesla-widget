@@ -1,0 +1,69 @@
+{
+  "schemaVersion": 1,
+  "id": "alexx-avdeev.lazytesla",
+  "name": "LazyTesla",
+  "version": "1.0.0",
+  "author": "alexx-avdeev",
+  "license": "MIT",
+  "description": "Your Tesla in the bar: battery, charging, climate and locks, through lazytesla",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "LazyTesla",
+    "description": "Battery and charging in the bar, with lock, climate, charging and window controls one click away. Runs the lazytesla command, which asks Tesla's Fleet API for status on an interval and never wakes a sleeping car to do it.",
+    "category": "Tools",
+    "aliases": [
+      "tesla",
+      "lazytesla",
+      "car"
+    ],
+    "allowMultiple": false,
+    "defaultSection": "right",
+    "defaults": {
+      "refreshIntervalSec": 900,
+      "vehicle": "",
+      "lowBatteryPercent": 20,
+      "lazyteslaPath": "lazytesla"
+    },
+    "schema": [
+      {
+        "key": "refreshIntervalSec",
+        "type": "integer",
+        "label": "Refresh interval (seconds)",
+        "min": 300,
+        "max": 3600,
+        "step": 60,
+        "defaultValue": 900,
+        "description": "How often to ask Tesla for status. Tesla bills Fleet API reads, so shorter is not free."
+      },
+      {
+        "key": "vehicle",
+        "type": "string",
+        "label": "Vehicle in the bar",
+        "defaultValue": "",
+        "description": "Name or VIN of the car whose battery the bar shows. Empty means the first one."
+      },
+      {
+        "key": "lowBatteryPercent",
+        "type": "integer",
+        "label": "Low battery (%)",
+        "min": 5,
+        "max": 50,
+        "step": 5,
+        "defaultValue": 20,
+        "description": "At or below this the bar label turns to the urgent color."
+      },
+      {
+        "key": "lazyteslaPath",
+        "type": "string",
+        "label": "lazytesla command",
+        "defaultValue": "lazytesla",
+        "description": "Name or full path of the lazytesla binary. ~/.cargo/bin is searched too."
+      }
+    ]
+  }
+}

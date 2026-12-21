@@ -1,0 +1,92 @@
+# LazyTesla for the Omarchy bar
+
+Your Tesla's battery in the [Omarchy](https://omarchy.org) bar, and lock, climate,
+charging and windows one click away, in your theme's colors. It is a front end for
+[lazytesla](https://github.com/alexx-avdeev/lazytesla): the widget holds no keys and
+talks to no server itself, it runs the `lazytesla` command.
+
+## Before you install
+
+The widget needs a working lazytesla:
+
+1. Install it so the `lazytesla` command exists (`~/.cargo/bin` is searched):
+
+   ```bash
+   cargo install --git https://github.com/alexx-avdeev/lazytesla
+   ```
+
+2. Put your `TESLA_*` settings in `~/.config/lazytesla/config.env`, so lazytesla works
+   from any directory. See the lazytesla README for the variables.
+3. Run `lazytesla` once in a terminal and sign in.
+
+`lazytesla status` should now print JSON with your cars.
+
+## Install
+
+```bash
+omarchy plugin add https://github.com/alexx-avdeev/omarchy-lazytesla-widget.git --enable
+```
+
+If the icon doesn't appear, run `omarchy-restart-shell`.
+
+## How to use it
+
+| Action | What it does |
+|---|---|
+| Left click the car | Opens the card with every car. Click anywhere else to close it |
+| Middle click | Refreshes now |
+| Right click | Opens the lazytesla terminal UI |
+
+The bar shows one car's battery percent, with a bolt while it charges, and turns to
+your theme's urgent color when the battery is low and the car isn't charging.
+
+Each car on the card has its battery, range and charge limit, what the charger is
+doing, temperatures, and whether it is locked and closed. The buttons under it:
+
+- **Lock / Unlock**, **Climate on / off**, **Sentry on / off**, **Vent / Close windows**
+- **Start / Stop charging**, when the car is plugged in
+- **− / +** step the charge limit by 5%; it is sent when you stop clicking
+- **Wake**, when the car is asleep
+
+Unlock and Vent open the car, so they ask "Sure?" and need a second click.
+
+## Sleeping cars and cost
+
+Checking on a Tesla can wake it and drain its battery, and Tesla bills Fleet API use.
+So the widget is careful:
+
+- The status check never wakes a car. A sleeping car shows what was last seen, marked
+  "As of 3h ago".
+- It checks every 15 minutes, and when you open the card if the last check is more
+  than a minute old.
+- A car is woken only when you press **Wake** or one of the buttons that sends it a
+  command.
+
+## Settings
+
+```bash
+omarchy bar set alexx-avdeev.lazytesla refreshIntervalSec 1800   # 300 to 3600
+omarchy bar set alexx-avdeev.lazytesla vehicle "Model Y"         # name or VIN for the bar
+omarchy bar set alexx-avdeev.lazytesla lowBatteryPercent 20
+omarchy bar set alexx-avdeev.lazytesla lazyteslaPath /path/to/lazytesla
+```
+
+## Update and remove
+
+```bash
+omarchy plugin update alexx-avdeev.lazytesla
+omarchy plugin remove alexx-avdeev.lazytesla
+```
+
+## Development
+
+`BarWidget.qml`, `manifest.json` and `i18n/` (English and Russian) are the whole widget.
+For live editing, link the repo in as the installed plugin:
+
+```bash
+ln -s "$PWD" ~/.config/omarchy/plugins/alexx-avdeev.lazytesla
+```
+
+## License
+
+MIT, see [LICENSE](LICENSE).

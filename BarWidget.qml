@@ -1,0 +1,645 @@
+import QtQuick
+import Quickshell
+import Quickshell.Io
+import qs.Commons
+import qs.Commons as Commons
+import qs.Ui
+
+// Tesla status and controls. The bar shows a car and one vehicle's battery; a
+// click opens a card with every vehicle and buttons for lock, climate, charging
+// and windows.
+//
+// All of it goes through the lazytesla command (github.com/alexx-avdeev/lazytesla):
+// `lazytesla status` on a timer, which never wakes a sleeping car, and
+// `lazytesla run <vin> <command>` / `lazytesla wake <vin>` when a button is pressed.
+BarWidget {
+  id: root
+  moduleName: "alexx-avdeev.lazytesla"
+  implicitWidth: button.implicitWidth
+  implicitHeight: button.implicitHeight
+
+  property var snapshot: null
+  property string errorKey: ""
+  property bool popupOpen: false
+  property double lastFetch: 0
+  // Ticks once a minute while the card is open so "5m ago" stays true.
+  property double now: Date.now()
+
+  // The command in flight, and what it last said.
+  property string busyVin: ""
+  property string messageVin: ""
+  property string message: ""
+  property bool messageIsError: false
+  // "<vin>/<command>" of the button waiting for its second click.
+  property string confirming: ""
+  // Charge limit being stepped to, before it is sent.
+  property string limitVin: ""
+  property int limitTarget: 0
+
+  readonly property bool ready: snapshot !== null && snapshot.ok === true
+  readonly property var vehicles: ready && Array.isArray(snapshot.vehicles) ? snapshot.vehicles.slice(0, 8) : []
+  readonly property bool busy: runner.running
+  readonly property int refreshSec: clampSetting("refreshIntervalSec", 300, 3600, 900)
+  readonly property int lowBattery: clampSetting("lowBatteryPercent", 5, 50, 20)
+  readonly property string binary: {
+    var p = String((root.settings && root.settings.lazyteslaPath) || "").trim()
+    return p !== "" ? p : "lazytesla"
+  }
+  readonly property var barVehicle: pickVehicle()
+  readonly property int barBattery: batteryOf(barVehicle)
+  readonly property bool barCharging: barVehicle !== null && barVehicle.details
+    && barVehicle.details.charging_state === "Charging"
+
+  readonly property bool opened: popupOpen
+  function open() { popupOpen = true; refreshIfStale() }
+  function close() { popupOpen = false; confirming = "" }
+
+  function clampSetting(key, min, max, fallback) {
+    var v = Number(root.settings && root.settings[key])
+    return Math.max(min, Math.min(max, isFinite(v) && v > 0 ? Math.round(v) : fallback))
+  }
+
+  // Runs lazytesla, also looking in ~/.cargo/bin, which the shell's PATH may lack.
+  // The binary and its arguments are passed as arguments, never pasted into the script.
+  function lazytesla(args) {
+    var script = 'bin=$(command -v -- "$1" 2>/dev/null) || bin=; '
+      + '[ -n "$bin" ] || { [ -x "$HOME/.cargo/bin/$1" ] && bin="$HOME/.cargo/bin/$1"; }; '
+      + '[ -n "$bin" ] || { printf \'%s\\n\' \'{"ok":false,"event":"finished","error":"missing"}\'; exit 0; }; '
+      + 'shift; exec "$bin" "$@"'
+    return ["sh", "-c", script, "sh", root.binary].concat(args)
+  }
+
+  // A different binary answers differently: ask again, after any read in flight.
+  property bool refreshAgain: false
+  onBinaryChanged: { if (fetcher.running) refreshAgain = true; else refresh() }
+
+  function refresh() {
+    if (fetcher.running) return
+    fetcher.command = lazytesla(["status"])
+    fetcher.running = true
+  }
+
+  // Opening the card refreshes, but not more than once a minute: reads are billed.
+  function refreshIfStale() { if (Date.now() - lastFetch > 60000) refresh() }
+
+  function validVin(vin) { return /^[A-Z0-9]{17}$/.test(String(vin || "")) }
+
+  function send(vin, args, text) {
+    if (root.busy || !validVin(vin)) return
+    root.confirming = ""
+    root.busyVin = vin
+    root.messageVin = vin
+    root.message = text || ""
+    root.messageIsError = false
+    runner.command = lazytesla(args)
+    runner.running = true
+  }
+
+  function runCommand(vin, command, extra) {
+    send(vin, ["run", vin, command].concat(extra === undefined ? [] : [String(extra)]), "")
+  }
+
+  // Unlocking and venting open the car, so they take two clicks.
+  function confirmThenRun(vin, command) {
+    var key = vin + "/" + command
+    if (root.confirming === key) { runCommand(vin, command) }
+    else { root.confirming = key; confirmTimer.restart() }
+  }
+
+  function handleLine(line) {
+    var data = null
+    try { data = JSON.parse(line) } catch (e) { return }
+    if (!data || typeof data !== "object") return
+    if (data.event === "status") {
+      root.message = clip(data.message, 160)
+      return
+    }
+    // The last line of `run`, or the only line of `wake`.
+    if (data.ok === true) {
+      root.messageIsError = false
+      root.message = data.event === "finished" ? clip(data.message, 160) : strings.t("woke")
+    } else {
+      root.messageIsError = true
+      var left = Number(data.charge_limit_left_at)
+      if (data.error === "missing" || data.error === "config" || data.error === "noauth" || data.error === "auth" || data.error === "offline")
+        root.message = strings.t("error." + data.error)
+      else if (isFinite(left) && left > 0)
+        root.message = strings.t("failed.limit").arg(Commons.I18n.formatNumber(left))
+      else
+        root.message = clip(data.message, 200) || strings.t("failed")
+    }
+  }
+
+  function clip(value, length) { return String(value === undefined || value === null ? "" : value).slice(0, length) }
+
+  // Text handed to a tooltip we don't own: nothing in it may read as markup.
+  function plain(value) { return clip(value, 60).replace(/[<>&]/g, " ") }
+
+  function pickVehicle() {
+    if (root.vehicles.length === 0) return null
+    var want = String((root.settings && root.settings.vehicle) || "").trim().toLowerCase()
+    if (want !== "") {
+      for (var i = 0; i < root.vehicles.length; i++) {
+        var v = root.vehicles[i]
+        if (String(v.vin).toLowerCase() === want || String(v.display_name).toLowerCase() === want) return v
+      }
+    }
+    return root.vehicles[0]
+  }
+
+  // Battery percent, or -1 when it isn't known.
+  function batteryOf(vehicle) {
+    if (!vehicle || !vehicle.details) return -1
+    var level = Number(vehicle.details.battery_level)
+    return vehicle.details.battery_level !== null && isFinite(level) ? Math.max(0, Math.min(100, Math.round(level))) : -1
+  }
+
+  function ago(iso) {
+    var t = Date.parse(String(iso || ""))
+    if (!isFinite(t)) return ""
+    var minutes = Math.max(0, Math.floor((root.now - t) / 60000))
+    if (minutes < 1) return ""
+    if (minutes < 60) return strings.t("ago.m").arg(Commons.I18n.formatNumber(minutes))
+    var hours = Math.floor(minutes / 60)
+    if (hours < 48) return strings.t("ago.h").arg(Commons.I18n.formatNumber(hours))
+    return strings.t("ago.d").arg(Commons.I18n.formatNumber(Math.floor(hours / 24)))
+  }
+
+  // lazytesla has already converted temperatures to the unit the car's screen uses.
+  function temperature(value, unit) {
+    var t = Number(value)
+    if (value === null || value === undefined || !isFinite(t)) return "–"
+    return Commons.I18n.formatNumber(Math.round(t)) + (unit === "F" ? "°F" : "°C")
+  }
+
+  function chargingText(details) {
+    var s = String(details.charging_state || "")
+    if (s === "") return ""
+    var rate = Number(details.charge_rate)
+    if (s === "Charging" && isFinite(rate) && rate > 0)
+      return strings.t("charging.Charging.rate").arg(Commons.I18n.formatNumber(Math.round(rate)))
+    var known = ["Charging", "Complete", "Disconnected", "Stopped", "NoPower", "Starting"]
+    return strings.t(known.indexOf(s) >= 0 ? "charging." + s : "charging.unknown")
+  }
+
+  function windowsOpen(details) {
+    return [details.fd_window, details.fp_window, details.rd_window, details.rp_window].some(function(w) { return Number(w) > 0 })
+  }
+
+  Component.onCompleted: refresh()
+
+  Timer {
+    interval: root.refreshSec * 1000
+    running: true
+    repeat: true
+    onTriggered: root.refresh()
+  }
+
+  Timer {
+    interval: 60000
+    running: root.popupOpen
+    repeat: true
+    triggeredOnStart: true
+    onTriggered: root.now = Date.now()
+  }
+
+  Timer { id: confirmTimer; interval: 4000; onTriggered: root.confirming = "" }
+
+  // Sends the stepped charge limit once the clicking stops.
+  Timer {
+    id: limitTimer
+    interval: 1200
+    onTriggered: {
+      var vin = root.limitVin
+      root.limitVin = ""
+      root.runCommand(vin, "charge-limit", root.limitTarget)
+    }
+  }
+
+  Process {
+    id: fetcher
+    stdout: StdioCollector {
+      onStreamFinished: {
+        var data = null
+        try { data = JSON.parse(text) } catch (e) { data = null }
+        root.lastFetch = Date.now()
+        root.now = Date.now()
+        if (data && data.ok === true) { root.snapshot = data; root.errorKey = "" }
+        else {
+          var known = ["missing", "config", "noauth", "auth", "offline"]
+          root.errorKey = data && known.indexOf(data.error) >= 0 ? data.error : "other"
+          // Keep the last good status when only the network failed.
+          if (root.errorKey !== "offline") root.snapshot = null
+        }
+        if (root.refreshAgain) { root.refreshAgain = false; root.refresh() }
+      }
+    }
+  }
+
+  Process {
+    id: runner
+    stdout: SplitParser { onRead: function(line) { root.handleLine(line) } }
+    onRunningChanged: {
+      if (running) return
+      root.busyVin = ""
+      // The car is awake now, so this read gets fresh details.
+      root.refresh()
+    }
+  }
+
+  Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
+
+  WidgetButton {
+    id: button
+    anchors.fill: parent
+    bar: root.bar
+    text: root.barBattery >= 0
+      ? (root.barCharging ? "\u{F0B6C} \u{F140B}" : "\u{F0B6C} ") + Commons.I18n.formatNumber(root.barBattery) + "%"
+      : "\u{F0B6C}"
+    active: root.barBattery >= 0 && root.barBattery <= root.lowBattery && !root.barCharging
+    tooltipText: root.popupOpen ? "" : (root.barVehicle !== null && root.barBattery >= 0
+      ? strings.t("tooltip.vehicle").arg(root.plain(root.barVehicle.display_name)).arg(Commons.I18n.formatNumber(root.barBattery))
+      : strings.t("tooltip"))
+    onPressed: function(mouseButton) {
+      if (mouseButton === Qt.MiddleButton) root.refresh()
+      else if (mouseButton === Qt.RightButton) {
+        Quickshell.execDetached(["omarchy-launch-tui", root.binary])
+        root.close()
+      } else {
+        root.popupOpen = !root.popupOpen
+        if (root.popupOpen) root.refreshIfStale()
+        else root.confirming = ""
+      }
+    }
+  }
+
+  component Label: Text {
+    textFormat: Text.PlainText
+    color: Commons.Color.popups.text
+    font.family: Style.font.family
+    font.pixelSize: Style.font.body
+  }
+
+  component Tag: Rectangle {
+    property string label
+    property color tint: Commons.Color.muted
+    width: tagText.implicitWidth + Style.space(12)
+    height: tagText.implicitHeight + Style.space(2)
+    radius: height / 2
+    color: Qt.rgba(tint.r, tint.g, tint.b, 0.16)
+    border.width: 1
+    border.color: Qt.rgba(tint.r, tint.g, tint.b, 0.5)
+    Label {
+      id: tagText
+      anchors.centerIn: parent
+      text: parent.label
+      color: parent.tint
+      font.pixelSize: Style.font.caption
+    }
+  }
+
+  component Stat: Column {
+    property string title
+    property string value
+    property bool alert: false
+    spacing: Style.space(2)
+    Label { text: parent.title; opacity: 0.65; font.pixelSize: Style.font.caption }
+    Label { text: parent.value; font.bold: true; color: parent.alert ? Commons.Color.warning : Commons.Color.popups.text }
+  }
+
+  // A control button. Its label is always one of the widget's own strings.
+  component Action: Button {
+    property string vin
+    property string command
+    property bool needsConfirm: false
+    property string label
+    readonly property bool asking: root.confirming === vin + "/" + command
+    bordered: true
+    enabled: !root.busy
+    opacity: enabled ? 1 : 0.45
+    foreground: asking ? Commons.Color.urgent : Commons.Color.popups.text
+    text: asking ? strings.t("action.confirm") : label
+    onClicked: needsConfirm ? root.confirmThenRun(vin, command) : root.runCommand(vin, command)
+  }
+
+  // Battery level as a bar, with a notch at the charge limit.
+  component BatteryBar: Item {
+    property int level: 0
+    property int limit: 0
+    property bool charging: false
+    height: Style.space(8)
+    Rectangle {
+      anchors.fill: parent
+      radius: height / 2
+      color: Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g, Commons.Color.popups.text.b, 0.1)
+    }
+    Rectangle {
+      width: Math.max(height, parent.width * parent.level / 100)
+      height: parent.height
+      radius: height / 2
+      visible: parent.level > 0
+      color: parent.level <= root.lowBattery && !parent.charging ? Commons.Color.urgent : Commons.Color.accent
+      Behavior on width { NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
+    }
+    Rectangle {
+      visible: parent.limit > 0 && parent.limit < 100
+      x: parent.width * parent.limit / 100 - width / 2
+      y: -Style.space(2)
+      width: 2
+      height: parent.height + Style.space(4)
+      color: Commons.Color.popups.text
+      opacity: 0.6
+    }
+  }
+
+  component VehicleCard: Column {
+    id: card
+    property var vehicle: ({})
+    readonly property string vin: String(vehicle.vin || "")
+    readonly property var details: vehicle.details || null
+    readonly property bool online: vehicle.state === "online"
+    readonly property int battery: root.batteryOf(vehicle)
+    readonly property int limit: details && details.charge_limit_soc !== null ? Number(details.charge_limit_soc) || 0 : 0
+    readonly property int shownLimit: root.limitVin === vin ? root.limitTarget : limit
+    readonly property bool pluggedIn: details !== null && String(details.charging_state || "") !== ""
+      && details.charging_state !== "Disconnected"
+    readonly property bool charging: details !== null && (details.charging_state === "Charging" || details.charging_state === "Starting")
+    readonly property bool windowsOpen: details !== null && root.windowsOpen(details)
+    spacing: Style.space(8)
+
+    function stepLimit(delta) {
+      if (root.busy || limit <= 0) return
+      var min = Number(details.charge_limit_soc_min) || 50
+      var max = Number(details.charge_limit_soc_max) || 100
+      var next = Math.max(min, Math.min(max, shownLimit + delta))
+      if (next === limit) { root.limitVin = ""; limitTimer.stop(); return }
+      root.limitVin = vin
+      root.limitTarget = next
+      limitTimer.restart()
+    }
+
+    Item {
+      width: parent.width
+      height: Math.max(nameRow.height, age.implicitHeight)
+      Row {
+        id: nameRow
+        spacing: Style.space(8)
+        Label {
+          text: root.clip(card.vehicle.display_name, 40)
+          font.pixelSize: Style.font.subtitle
+          font.bold: true
+        }
+        Tag {
+          anchors.verticalCenter: parent.verticalCenter
+          label: card.vehicle.in_service ? strings.t("state.service")
+            : card.online ? strings.t("state.online")
+            : card.vehicle.state === "asleep" ? strings.t("state.asleep") : strings.t("state.offline")
+          tint: card.online && !card.vehicle.in_service ? Commons.Color.accent : Commons.Color.muted
+        }
+      }
+      Label {
+        id: age
+        anchors.right: parent.right
+        anchors.verticalCenter: parent.verticalCenter
+        visible: card.details !== null && !card.vehicle.details_fresh && text !== ""
+        font.pixelSize: Style.font.caption
+        opacity: 0.6
+        text: {
+          var a = card.details ? root.ago(card.details.fetched_at) : ""
+          return a === "" ? "" : strings.t("asOf").arg(a)
+        }
+      }
+    }
+
+    Label {
+      visible: card.details === null
+      width: parent.width
+      wrapMode: Text.Wrap
+      opacity: 0.7
+      text: strings.t("noDetails")
+    }
+
+    Column {
+      visible: card.details !== null
+      width: parent.width
+      spacing: Style.space(6)
+
+      Item {
+        width: parent.width
+        height: levelText.implicitHeight
+        Row {
+          spacing: Style.space(8)
+          Label {
+            id: levelText
+            text: card.battery >= 0 ? strings.t("battery").arg(Commons.I18n.formatNumber(card.battery)) : "–"
+            font.pixelSize: Style.font.subtitle
+            font.bold: true
+          }
+          Label {
+            anchors.baseline: levelText.baseline
+            visible: card.details !== null && Number(card.details.battery_range) > 0
+            opacity: 0.7
+            text: card.details ? strings.t("range.mi").arg(Commons.I18n.formatNumber(Math.round(Number(card.details.battery_range) || 0))) : ""
+          }
+        }
+        Label {
+          anchors.right: parent.right
+          anchors.verticalCenter: parent.verticalCenter
+          opacity: 0.8
+          color: card.charging ? Commons.Color.accent : Commons.Color.popups.text
+          text: card.details ? root.chargingText(card.details) : ""
+        }
+      }
+
+      BatteryBar {
+        width: parent.width
+        level: Math.max(0, card.battery)
+        limit: card.shownLimit
+        charging: card.charging
+      }
+
+      Item {
+        width: parent.width
+        height: limitRow.height
+        Row {
+          spacing: Style.space(18)
+          anchors.verticalCenter: parent.verticalCenter
+          Stat { title: strings.t("inside"); value: card.details ? root.temperature(card.details.inside_temp, card.details.temperature_units) : "" }
+          Stat { title: strings.t("outside"); value: card.details ? root.temperature(card.details.outside_temp, card.details.temperature_units) : "" }
+          Stat { title: strings.t("climate"); value: card.details && card.details.climate_on ? strings.t("on") : strings.t("off") }
+          Stat {
+            title: strings.t("doors")
+            alert: card.details !== null && card.details.locked === false
+            value: card.details && card.details.locked === false ? strings.t("unlocked") : strings.t("locked")
+          }
+          Stat {
+            title: strings.t("windows")
+            alert: card.windowsOpen
+            value: card.windowsOpen ? strings.t("open") : strings.t("closed")
+          }
+          Stat {
+            visible: card.details !== null && card.details.sentry_mode !== null && card.details.sentry_mode !== undefined
+            title: strings.t("sentry")
+            value: card.details && card.details.sentry_mode === true ? strings.t("on") : strings.t("off")
+          }
+        }
+        Row {
+          id: limitRow
+          visible: card.limit > 0
+          anchors.right: parent.right
+          spacing: Style.space(4)
+          Button {
+            bordered: true
+            enabled: !root.busy
+            opacity: enabled ? 1 : 0.45
+            foreground: Commons.Color.popups.text
+            iconText: "\u{F0374}"
+            onClicked: card.stepLimit(-5)
+          }
+          Label {
+            anchors.verticalCenter: parent.verticalCenter
+            width: Style.space(76)
+            horizontalAlignment: Text.AlignHCenter
+            font.bold: root.limitVin === card.vin
+            color: root.limitVin === card.vin ? Commons.Color.accent : Commons.Color.popups.text
+            text: strings.t("limit").arg(Commons.I18n.formatNumber(card.shownLimit))
+          }
+          Button {
+            bordered: true
+            enabled: !root.busy
+            opacity: enabled ? 1 : 0.45
+            foreground: Commons.Color.popups.text
+            iconText: "\u{F0415}"
+            onClicked: card.stepLimit(5)
+          }
+        }
+      }
+    }
+
+    Flow {
+      width: parent.width
+      spacing: Style.space(6)
+
+      Button {
+        visible: !card.online
+        bordered: true
+        enabled: !root.busy
+        opacity: enabled ? 1 : 0.45
+        foreground: Commons.Color.popups.text
+        text: strings.t("action.wake")
+        iconText: "\u{F0904}"
+        onClicked: root.send(card.vin, ["wake", card.vin], strings.t("waking"))
+      }
+      Action {
+        vin: card.vin
+        readonly property bool unlock: card.details !== null && card.details.locked !== false
+        command: unlock ? "unlock" : "lock"
+        needsConfirm: unlock
+        label: unlock ? strings.t("action.unlock") : strings.t("action.lock")
+        iconText: unlock ? "\u{F0FC6}" : "\u{F033E}"
+      }
+      Action {
+        vin: card.vin
+        readonly property bool on: card.details !== null && card.details.climate_on === true
+        command: on ? "climate-off" : "climate-on"
+        label: on ? strings.t("action.climateOff") : strings.t("action.climateOn")
+        iconText: on ? "\u{F081D}" : "\u{F0210}"
+      }
+      Action {
+        visible: card.pluggedIn
+        vin: card.vin
+        command: card.charging ? "charge-stop" : "charge-start"
+        label: card.charging ? strings.t("action.chargeStop") : strings.t("action.chargeStart")
+        iconText: "\u{F05F1}"
+      }
+      Action {
+        vin: card.vin
+        readonly property bool on: card.details !== null && card.details.sentry_mode === true
+        command: on ? "sentry-off" : "sentry-on"
+        label: on ? strings.t("action.sentryOff") : strings.t("action.sentryOn")
+        iconText: "\u{F0F83}"
+      }
+      Action {
+        vin: card.vin
+        command: card.windowsOpen ? "close-windows" : "vent-windows"
+        needsConfirm: !card.windowsOpen
+        label: card.windowsOpen ? strings.t("action.closeWindows") : strings.t("action.vent")
+        iconText: card.windowsOpen ? "\u{F11DB}" : "\u{F11DC}"
+      }
+    }
+
+    Label {
+      visible: root.messageVin === card.vin && root.message !== ""
+      width: parent.width
+      wrapMode: Text.Wrap
+      maximumLineCount: 3
+      elide: Text.ElideRight
+      font.pixelSize: Style.font.caption
+      color: root.messageIsError ? Commons.Color.urgent : Commons.Color.popups.text
+      opacity: root.messageIsError ? 1 : 0.8
+      text: root.message
+    }
+  }
+
+  PopupCard {
+    id: popup
+    anchorItem: root
+    bar: root.bar
+    owner: root
+    open: root.popupOpen
+    contentWidth: popup.fittedContentWidth(Style.space(580))
+    contentHeight: popup.fittedContentHeight(column.implicitHeight)
+
+    Column {
+      id: column
+      width: parent.width
+      spacing: Style.space(12)
+
+      Item {
+        width: parent.width
+        height: heading.implicitHeight
+        Label {
+          id: heading
+          text: strings.t("title")
+          font.pixelSize: Style.font.subtitle
+          font.bold: true
+        }
+        Label {
+          anchors.right: parent.right
+          anchors.baseline: heading.baseline
+          visible: root.ready
+          font.pixelSize: Style.font.caption
+          opacity: 0.6
+          text: {
+            if (!root.ready) return ""
+            var a = root.ago(root.snapshot.fetched_at)
+            return a === "" ? strings.t("updated.now") : strings.t("updated").arg(a)
+          }
+        }
+      }
+
+      Label {
+        visible: !root.ready || root.errorKey !== ""
+        width: parent.width
+        wrapMode: Text.Wrap
+        opacity: 0.8
+        text: root.errorKey !== "" ? strings.t("error." + root.errorKey) : strings.t("loading")
+      }
+
+      Repeater {
+        model: root.vehicles
+        Column {
+          width: column.width
+          spacing: Style.space(12)
+          Rectangle {
+            visible: index > 0
+            width: parent.width
+            height: 1
+            color: Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g, Commons.Color.popups.text.b, 0.1)
+          }
+          VehicleCard { width: parent.width; vehicle: modelData }
+        }
+      }
+    }
+  }
+}
