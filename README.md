@@ -50,6 +50,16 @@ doing, temperatures, and whether it is locked and closed. The buttons under it:
 
 Unlock and Vent open the car, so they ask "Sure?" and need a second click.
 
+## Reorder and hide cars
+
+The button at the top right of the card opens **Organize cars**. There, the arrows move
+a car up or down and the eye hides or shows it. Changes are saved as you make them.
+
+- The first car that isn't hidden is the one in the bar, unless the `vehicle` setting
+  names another.
+- A hidden car is left out of the card and the bar. Nothing is sent to it.
+- The card says how many cars are hidden, so one can't go missing.
+
 ## Sleeping cars and cost
 
 Checking on a Tesla can wake it and drain its battery, and Tesla bills Fleet API use.
@@ -69,6 +79,8 @@ omarchy bar set alexx-avdeev.lazytesla refreshIntervalSec 1800   # 300 to 3600
 omarchy bar set alexx-avdeev.lazytesla vehicle "Model Y"         # name or VIN for the bar
 omarchy bar set alexx-avdeev.lazytesla lowBatteryPercent 20
 omarchy bar set alexx-avdeev.lazytesla lazyteslaPath /path/to/lazytesla
+omarchy bar set alexx-avdeev.lazytesla vehicleOrder "VIN1,VIN2"   # what Organize cars saves
+omarchy bar set alexx-avdeev.lazytesla hiddenVehicles "VIN2"
 ```
 
 ## Update and remove

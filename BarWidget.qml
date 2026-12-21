@@ -37,7 +37,20 @@ BarWidget {
   property int limitTarget: 0
 
   readonly property bool ready: snapshot !== null && snapshot.ok === true
-  readonly property var vehicles: ready && Array.isArray(snapshot.vehicles) ? snapshot.vehicles.slice(0, 8) : []
+  // Every car lazytesla reported, in the user's order; `vehicles` leaves out the hidden ones.
+  readonly property var knownVehicles: ready && Array.isArray(snapshot.vehicles)
+    ? snapshot.vehicles.slice(0, 12).filter(function(v) { return v && root.validVin(v.vin) }) : []
+  readonly property var orderedVehicles: sortVehicles(knownVehicles, orderList)
+  readonly property var vehicles: orderedVehicles.filter(function(v) { return root.hiddenList.indexOf(v.vin) < 0 })
+
+  // Order and hidden cars live in the widget's settings as comma-separated VINs. A change
+  // made on the card shows at once from the override, then arrives back through settings.
+  property bool organizing: false
+  property var orderOverride: null
+  property var hiddenOverride: null
+  readonly property var orderList: orderOverride !== null ? orderOverride : vinList(root.settings && root.settings.vehicleOrder)
+  readonly property var hiddenList: hiddenOverride !== null ? hiddenOverride : vinList(root.settings && root.settings.hiddenVehicles)
+  onSettingsChanged: { orderOverride = null; hiddenOverride = null }
   readonly property bool busy: runner.running
   readonly property int refreshSec: clampSetting("refreshIntervalSec", 300, 3600, 900)
   readonly property int lowBattery: clampSetting("lowBatteryPercent", 5, 50, 20)
@@ -52,7 +65,45 @@ BarWidget {
 
   readonly property bool opened: popupOpen
   function open() { popupOpen = true; refreshIfStale() }
-  function close() { popupOpen = false; confirming = "" }
+  function close() { popupOpen = false; confirming = ""; organizing = false }
+
+  function vinList(value) {
+    return String(value || "").toUpperCase().split(/[\s,]+/).filter(function(vin, i, all) {
+      return root.validVin(vin) && all.indexOf(vin) === i
+    }).slice(0, 32)
+  }
+
+  // Cars named in `order` first, in that order; the rest keep the order Tesla gave them.
+  function sortVehicles(list, order) {
+    var rank = function(v) { var i = order.indexOf(v.vin); return i < 0 ? order.length : i }
+    return list.map(function(v, i) { return { v: v, i: i } })
+      .sort(function(a, b) { return rank(a.v) - rank(b.v) || a.i - b.i })
+      .map(function(entry) { return entry.v })
+  }
+
+  // Saves a list of VINs to this widget's settings. Every value is a checked VIN,
+  // and they go to the command as one argument.
+  function saveList(key, list) {
+    Quickshell.execDetached(["omarchy", "bar", "set", "alexx-avdeev.lazytesla", key, list.join(",")])
+  }
+
+  function setHidden(vin, hide) {
+    if (!validVin(vin)) return
+    var list = root.hiddenList.filter(function(v) { return v !== vin })
+    if (hide) list.push(vin)
+    root.hiddenOverride = list
+    saveList("hiddenVehicles", list)
+  }
+
+  function moveVehicle(vin, delta) {
+    var list = root.orderedVehicles.map(function(v) { return v.vin })
+    var from = list.indexOf(vin)
+    var to = from + delta
+    if (from < 0 || to < 0 || to >= list.length) return
+    list.splice(to, 0, list.splice(from, 1)[0])
+    root.orderOverride = list
+    saveList("vehicleOrder", list)
+  }
 
   function clampSetting(key, min, max, fallback) {
     var v = Number(root.settings && root.settings[key])
@@ -268,7 +319,7 @@ BarWidget {
       } else {
         root.popupOpen = !root.popupOpen
         if (root.popupOpen) root.refreshIfStale()
-        else root.confirming = ""
+        else { root.confirming = ""; root.organizing = false }
       }
     }
   }
@@ -320,6 +371,65 @@ BarWidget {
     foreground: asking ? Commons.Color.urgent : Commons.Color.popups.text
     text: asking ? strings.t("action.confirm") : label
     onClicked: needsConfirm ? root.confirmThenRun(vin, command) : root.runCommand(vin, command)
+  }
+
+  component IconButton: Button {
+    bordered: true
+    opacity: enabled ? 1 : 0.35
+    foreground: Commons.Color.popups.text
+  }
+
+  // One car while organizing: move it up or down, show or hide it.
+  component OrganizeRow: Item {
+    id: row
+    property var vehicle: ({})
+    property int position: 0
+    readonly property string vin: String(vehicle.vin || "")
+    readonly property bool hidden: root.hiddenList.indexOf(vin) >= 0
+    height: rowButtons.height
+
+    Column {
+      anchors.verticalCenter: parent.verticalCenter
+      width: parent.width - rowButtons.width - Style.space(12)
+      spacing: Style.space(2)
+      opacity: row.hidden ? 0.45 : 1
+      Label {
+        width: parent.width
+        elide: Text.ElideRight
+        font.bold: true
+        text: root.clip(row.vehicle.display_name, 40)
+      }
+      Label {
+        width: parent.width
+        elide: Text.ElideRight
+        font.pixelSize: Style.font.caption
+        opacity: 0.65
+        text: row.hidden ? strings.t("organize.hidden") : "…" + row.vin.slice(-6)
+      }
+    }
+
+    Row {
+      id: rowButtons
+      anchors.right: parent.right
+      spacing: Style.space(4)
+      IconButton {
+        iconText: "\u{F0143}"
+        tooltipText: strings.t("organize.up")
+        enabled: row.position > 0
+        onClicked: root.moveVehicle(row.vin, -1)
+      }
+      IconButton {
+        iconText: "\u{F0140}"
+        tooltipText: strings.t("organize.down")
+        enabled: row.position < root.orderedVehicles.length - 1
+        onClicked: root.moveVehicle(row.vin, 1)
+      }
+      IconButton {
+        iconText: row.hidden ? "\u{F0209}" : "\u{F0208}"
+        tooltipText: row.hidden ? strings.t("organize.show") : strings.t("organize.hide")
+        onClicked: root.setHidden(row.vin, !row.hidden)
+      }
+    }
   }
 
   // Battery level as a bar, with a notch at the charge limit.
@@ -597,17 +707,19 @@ BarWidget {
 
       Item {
         width: parent.width
-        height: heading.implicitHeight
+        height: Math.max(heading.implicitHeight, organizeButton.height)
         Label {
           id: heading
-          text: strings.t("title")
+          anchors.verticalCenter: parent.verticalCenter
+          text: root.organizing ? strings.t("organize.title") : strings.t("title")
           font.pixelSize: Style.font.subtitle
           font.bold: true
         }
         Label {
-          anchors.right: parent.right
-          anchors.baseline: heading.baseline
-          visible: root.ready
+          anchors.right: organizeButton.visible ? organizeButton.left : parent.right
+          anchors.rightMargin: organizeButton.visible ? Style.space(10) : 0
+          anchors.verticalCenter: parent.verticalCenter
+          visible: root.ready && !root.organizing
           font.pixelSize: Style.font.caption
           opacity: 0.6
           text: {
@@ -615,6 +727,16 @@ BarWidget {
             var a = root.ago(root.snapshot.fetched_at)
             return a === "" ? strings.t("updated.now") : strings.t("updated").arg(a)
           }
+        }
+        IconButton {
+          id: organizeButton
+          anchors.right: parent.right
+          anchors.verticalCenter: parent.verticalCenter
+          visible: root.knownVehicles.length > 0
+          iconText: root.organizing ? "\u{F012C}" : "\u{F062E}"
+          text: root.organizing ? strings.t("organize.done") : ""
+          tooltipText: root.organizing ? "" : strings.t("organize.tooltip")
+          onClicked: { root.organizing = !root.organizing; root.confirming = "" }
         }
       }
 
@@ -626,8 +748,22 @@ BarWidget {
         text: root.errorKey !== "" ? strings.t("error." + root.errorKey) : strings.t("loading")
       }
 
+      Label {
+        visible: root.organizing
+        width: parent.width
+        wrapMode: Text.Wrap
+        font.pixelSize: Style.font.caption
+        opacity: 0.65
+        text: strings.t("organize.hint")
+      }
+
       Repeater {
-        model: root.vehicles
+        model: root.organizing ? root.orderedVehicles : []
+        OrganizeRow { width: column.width; vehicle: modelData; position: index }
+      }
+
+      Repeater {
+        model: root.organizing ? [] : root.vehicles
         Column {
           width: column.width
           spacing: Style.space(12)
@@ -639,6 +775,17 @@ BarWidget {
           }
           VehicleCard { width: parent.width; vehicle: modelData }
         }
+      }
+
+      Label {
+        readonly property int count: root.knownVehicles.length - root.vehicles.length
+        visible: !root.organizing && count > 0
+        width: parent.width
+        wrapMode: Text.Wrap
+        font.pixelSize: Style.font.caption
+        opacity: 0.6
+        text: root.vehicles.length === 0 ? strings.t("organize.allHidden")
+          : strings.tn("organize.count", count).arg(Commons.I18n.formatNumber(count))
       }
     }
   }

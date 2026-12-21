@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "alexx-avdeev.lazytesla",
   "name": "LazyTesla",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "alexx-avdeev",
   "license": "MIT",
   "description": "Your Tesla in the bar: battery, charging, climate and locks, through lazytesla",
@@ -27,7 +27,9 @@
       "refreshIntervalSec": 900,
       "vehicle": "",
       "lowBatteryPercent": 20,
-      "lazyteslaPath": "lazytesla"
+      "lazyteslaPath": "lazytesla",
+      "vehicleOrder": "",
+      "hiddenVehicles": ""
     },
     "schema": [
       {
@@ -45,7 +47,21 @@
         "type": "string",
         "label": "Vehicle in the bar",
         "defaultValue": "",
-        "description": "Name or VIN of the car whose battery the bar shows. Empty means the first one."
+        "description": "Name or VIN of the car whose battery the bar shows. Empty means the first one that isn't hidden."
+      },
+      {
+        "key": "vehicleOrder",
+        "type": "string",
+        "label": "Vehicle order",
+        "defaultValue": "",
+        "description": "VINs separated by commas, in the order the card lists them. Easier to change with the organize button on the card."
+      },
+      {
+        "key": "hiddenVehicles",
+        "type": "string",
+        "label": "Hidden vehicles",
+        "defaultValue": "",
+        "description": "VINs separated by commas that the card and the bar leave out."
       },
       {
         "key": "lowBatteryPercent",
