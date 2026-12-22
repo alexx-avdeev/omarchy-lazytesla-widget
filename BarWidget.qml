@@ -124,12 +124,11 @@ BarWidget {
   property bool refreshAgain: false
   onBinaryChanged: { if (fetcher.running) refreshAgain = true; else refresh() }
 
-  // The timer asks for what each car last told Tesla: cheap, and it works while a car
-  // sleeps. `live` reads cars that are online directly, for when the answer has just
-  // changed: after a command, or when asked for by hand. Neither wakes a car.
-  function refresh(live) {
+  // `lazytesla status` reads a car that is online directly, and answers for a sleeping
+  // one from what it last told Tesla. It never wakes a car.
+  function refresh() {
     if (fetcher.running) return
-    fetcher.command = lazytesla(live === true ? ["status", "--live"] : ["status"])
+    fetcher.command = lazytesla(["status"])
     fetcher.running = true
   }
 
@@ -246,7 +245,7 @@ BarWidget {
     interval: root.refreshSec * 1000
     running: true
     repeat: true
-    onTriggered: root.refresh(false)
+    onTriggered: root.refresh()
   }
 
   Timer {
@@ -296,8 +295,8 @@ BarWidget {
     onRunningChanged: {
       if (running) return
       root.busyVin = ""
-      // The car is awake now, so read it directly to see what the command did.
-      root.refresh(true)
+      // The car is awake now, so this read shows what the command did.
+      root.refresh()
     }
   }
 
@@ -315,7 +314,7 @@ BarWidget {
       ? strings.t("tooltip.vehicle").arg(root.plain(root.barVehicle.display_name)).arg(Commons.I18n.formatNumber(root.barBattery))
       : strings.t("tooltip"))
     onPressed: function(mouseButton) {
-      if (mouseButton === Qt.MiddleButton) root.refresh(true)
+      if (mouseButton === Qt.MiddleButton) root.refresh()
       else if (mouseButton === Qt.RightButton) {
         Quickshell.execDetached(["omarchy-launch-tui", root.binary])
         root.close()

@@ -67,13 +67,11 @@ a car up or down and the eye hides or shows it. Changes are saved as you make th
 Checking on a Tesla can wake it and drain its battery, and Tesla bills Fleet API use.
 So the widget is careful:
 
-- The status check never wakes a car. It asks Tesla what each car last reported, which
-  works while the car sleeps. Anything not read from the car just now is marked
-  "As of 40m ago", with the time the car reported it.
-- It checks every 15 minutes, and when you open the card if the last check is more
-  than a minute old.
-- A middle click, and the check after one of the buttons, read cars that are online
-  directly, so you see the result right away.
+- The status check never wakes a car. A car that is online is read directly. A sleeping
+  car shows what it last reported to Tesla, marked "As of 40m ago" with the time it
+  reported it.
+- It checks every 15 minutes, when you open the card if the last check is more than a
+  minute old, on a middle click, and after one of the buttons.
 - A car is woken only when you press **Wake** or one of the buttons that sends it a
   command.
 
