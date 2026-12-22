@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "alexx-avdeev.lazytesla",
   "name": "LazyTesla",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "author": "alexx-avdeev",
   "license": "MIT",
   "description": "Your Tesla in the bar: battery, charging, climate and locks, through lazytesla",
