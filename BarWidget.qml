@@ -124,6 +124,8 @@ BarWidget {
   property bool refreshAgain: false
   onBinaryChanged: { if (fetcher.running) refreshAgain = true; else refresh() }
 
+  // `lazytesla status` reads a car that is online directly, and answers for a sleeping
+  // one from what it last told Tesla. It never wakes a car.
   function refresh() {
     if (fetcher.running) return
     fetcher.command = lazytesla(["status"])
@@ -293,7 +295,7 @@ BarWidget {
     onRunningChanged: {
       if (running) return
       root.busyVin = ""
-      // The car is awake now, so this read gets fresh details.
+      // The car is awake now, so this read shows what the command did.
       root.refresh()
     }
   }

@@ -5,6 +5,8 @@ charging and windows one click away, in your theme's colors. It is a front end f
 [lazytesla](https://github.com/alexx-avdeev/lazytesla): the widget holds no keys and
 talks to no server itself, it runs the `lazytesla` command.
 
+![The car icon and battery percent in the Omarchy bar, with the card for two cars open below it (sample data)](docs/screenshot.png)
+
 ## Before you install
 
 The widget needs a working lazytesla:
@@ -65,10 +67,11 @@ a car up or down and the eye hides or shows it. Changes are saved as you make th
 Checking on a Tesla can wake it and drain its battery, and Tesla bills Fleet API use.
 So the widget is careful:
 
-- The status check never wakes a car. A sleeping car shows what was last seen, marked
-  "As of 3h ago".
-- It checks every 15 minutes, and when you open the card if the last check is more
-  than a minute old.
+- The status check never wakes a car. A car that is online is read directly. A sleeping
+  car shows what it last reported to Tesla, marked "As of 40m ago" with the time it
+  reported it.
+- It checks every 15 minutes, when you open the card if the last check is more than a
+  minute old, on a middle click, and after one of the buttons.
 - A car is woken only when you press **Wake** or one of the buttons that sends it a
   command.
 
@@ -93,11 +96,14 @@ omarchy plugin remove alexx-avdeev.lazytesla
 ## Development
 
 `BarWidget.qml`, `manifest.json` and `i18n/` (English and Russian) are the whole widget.
-For live editing, link the repo in as the installed plugin:
+To work on it, link the repo in as the installed plugin:
 
 ```bash
 ln -s "$PWD" ~/.config/omarchy/plugins/alexx-avdeev.lazytesla
 ```
+
+The shell does not notice edits made through the link: run `omarchy-restart-shell`
+after each change.
 
 ## License
 
