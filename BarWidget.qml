@@ -35,6 +35,9 @@ BarWidget {
   // Charge limit being stepped to, before it is sent.
   property string limitVin: ""
   property int limitTarget: 0
+  // Charging current being stepped to, before it is sent.
+  property string ampsVin: ""
+  property int ampsTarget: 0
 
   readonly property bool ready: snapshot !== null && snapshot.ok === true
   // Every car lazytesla reported, in the user's order; `vehicles` leaves out the hidden ones.
@@ -235,6 +238,25 @@ BarWidget {
     return strings.t(known.indexOf(s) >= 0 ? "charging." + s : "charging.unknown")
   }
 
+  function duration(minutes) {
+    var h = Math.floor(minutes / 60), m = minutes % 60
+    if (h === 0) return strings.t("dur.m").arg(Commons.I18n.formatNumber(m))
+    if (m === 0) return strings.t("dur.h").arg(Commons.I18n.formatNumber(h))
+    return strings.t("dur.hm").arg(Commons.I18n.formatNumber(h)).arg(Commons.I18n.formatNumber(m))
+  }
+
+  // What the charger is delivering, as separate facts: "7 kW · 32 A · 1 h 35 min to full".
+  function chargerText(details) {
+    var parts = []
+    var power = Number(details.charger_power)
+    if (isFinite(power) && power > 0) parts.push(strings.t("charger.power").arg(Commons.I18n.formatNumber(Math.round(power))))
+    var amps = Number(details.charger_actual_current)
+    if (isFinite(amps) && amps > 0) parts.push(strings.t("amps").arg(Commons.I18n.formatNumber(amps)))
+    var left = Number(details.minutes_to_full_charge)
+    if (isFinite(left) && left > 0) parts.push(strings.t("charger.left").arg(duration(Math.round(left))))
+    return parts.join(" · ")
+  }
+
   function windowsOpen(details) {
     return [details.fd_window, details.fp_window, details.rd_window, details.rp_window].some(function(w) { return Number(w) > 0 })
   }
@@ -263,9 +285,22 @@ BarWidget {
     id: limitTimer
     interval: 1200
     onTriggered: {
+      if (root.busy) { restart(); return }
       var vin = root.limitVin
       root.limitVin = ""
       root.runCommand(vin, "charge-limit", root.limitTarget)
+    }
+  }
+
+  // The same for the stepped charging current.
+  Timer {
+    id: ampsTimer
+    interval: 1200
+    onTriggered: {
+      if (root.busy) { restart(); return }
+      var vin = root.ampsVin
+      root.ampsVin = ""
+      root.runCommand(vin, "charge-amps", root.ampsTarget)
     }
   }
 
@@ -297,6 +332,21 @@ BarWidget {
       root.busyVin = ""
       // The car is awake now, so this read shows what the command did.
       root.refresh()
+      settleTimer.left = 2
+      settleTimer.interval = 20000
+      settleTimer.restart()
+    }
+  }
+
+  // A car takes up to a minute to act on a command (a new charging current ramps in),
+  // so the read right after it can still show the old numbers. Read twice more.
+  Timer {
+    id: settleTimer
+    property int left: 0
+    onTriggered: {
+      root.refresh()
+      left--
+      if (left > 0) { interval = 40000; restart() }
     }
   }
 
@@ -373,6 +423,40 @@ BarWidget {
     foreground: asking ? Commons.Color.urgent : Commons.Color.popups.text
     text: asking ? strings.t("action.confirm") : label
     onClicked: needsConfirm ? root.confirmThenRun(vin, command) : root.runCommand(vin, command)
+  }
+
+  // − value +, for a number that is sent once the clicking stops.
+  component Stepper: Row {
+    id: stepper
+    property string label
+    property bool pending: false
+    property int stepBy: 1
+    signal step(int delta)
+    spacing: Style.space(4)
+    Button {
+      bordered: true
+      enabled: !root.busy
+      opacity: enabled ? 1 : 0.45
+      foreground: Commons.Color.popups.text
+      iconText: "\u{F0374}"
+      onClicked: stepper.step(-stepper.stepBy)
+    }
+    Label {
+      anchors.verticalCenter: parent.verticalCenter
+      width: Style.space(76)
+      horizontalAlignment: Text.AlignHCenter
+      font.bold: stepper.pending
+      color: stepper.pending ? Commons.Color.accent : Commons.Color.popups.text
+      text: stepper.label
+    }
+    Button {
+      bordered: true
+      enabled: !root.busy
+      opacity: enabled ? 1 : 0.45
+      foreground: Commons.Color.popups.text
+      iconText: "\u{F0415}"
+      onClicked: stepper.step(stepper.stepBy)
+    }
   }
 
   component IconButton: Button {
@@ -473,6 +557,9 @@ BarWidget {
     readonly property int battery: root.batteryOf(vehicle)
     readonly property int limit: details && details.charge_limit_soc !== null ? Number(details.charge_limit_soc) || 0 : 0
     readonly property int shownLimit: root.limitVin === vin ? root.limitTarget : limit
+    readonly property int amps: details ? Number(details.charging_amps) || 0 : 0
+    readonly property int shownAmps: root.ampsVin === vin ? root.ampsTarget : amps
+    readonly property bool portKnown: details !== null && (details.charge_port_door_open === true || details.charge_port_door_open === false)
     readonly property bool pluggedIn: details !== null && String(details.charging_state || "") !== ""
       && details.charging_state !== "Disconnected"
     readonly property bool charging: details !== null && (details.charging_state === "Charging" || details.charging_state === "Starting")
@@ -488,6 +575,17 @@ BarWidget {
       root.limitVin = vin
       root.limitTarget = next
       limitTimer.restart()
+    }
+
+    function stepAmps(delta) {
+      if (root.busy || amps <= 0) return
+      // lazytesla offers 5 A up to what the connection allows.
+      var max = Number(details.charging_amps_max) >= 5 ? Number(details.charging_amps_max) : 48
+      var next = Math.max(5, Math.min(max, shownAmps + delta))
+      if (next === amps) { root.ampsVin = ""; ampsTimer.stop(); return }
+      root.ampsVin = vin
+      root.ampsTarget = next
+      ampsTimer.restart()
     }
 
     Item {
@@ -595,35 +693,37 @@ BarWidget {
             value: card.details && card.details.sentry_mode === true ? strings.t("on") : strings.t("off")
           }
         }
-        Row {
+        Stepper {
           id: limitRow
           visible: card.limit > 0
           anchors.right: parent.right
-          spacing: Style.space(4)
-          Button {
-            bordered: true
-            enabled: !root.busy
-            opacity: enabled ? 1 : 0.45
-            foreground: Commons.Color.popups.text
-            iconText: "\u{F0374}"
-            onClicked: card.stepLimit(-5)
-          }
-          Label {
-            anchors.verticalCenter: parent.verticalCenter
-            width: Style.space(76)
-            horizontalAlignment: Text.AlignHCenter
-            font.bold: root.limitVin === card.vin
-            color: root.limitVin === card.vin ? Commons.Color.accent : Commons.Color.popups.text
-            text: strings.t("limit").arg(Commons.I18n.formatNumber(card.shownLimit))
-          }
-          Button {
-            bordered: true
-            enabled: !root.busy
-            opacity: enabled ? 1 : 0.45
-            foreground: Commons.Color.popups.text
-            iconText: "\u{F0415}"
-            onClicked: card.stepLimit(5)
-          }
+          stepBy: 5
+          pending: root.limitVin === card.vin
+          label: strings.t("limit").arg(Commons.I18n.formatNumber(card.shownLimit))
+          onStep: function(delta) { card.stepLimit(delta) }
+        }
+      }
+
+      // Charging current, and what the charger is delivering. Only while plugged in.
+      Item {
+        visible: card.pluggedIn && card.amps > 0
+        width: parent.width
+        height: ampsRow.height
+        Label {
+          anchors.left: parent.left
+          anchors.right: ampsRow.left
+          anchors.rightMargin: Style.space(8)
+          anchors.verticalCenter: parent.verticalCenter
+          elide: Text.ElideRight
+          opacity: 0.8
+          text: card.details && card.charging ? root.chargerText(card.details) : ""
+        }
+        Stepper {
+          id: ampsRow
+          anchors.right: parent.right
+          pending: root.ampsVin === card.vin
+          label: strings.t("amps").arg(Commons.I18n.formatNumber(card.shownAmps))
+          onStep: function(delta) { card.stepAmps(delta) }
         }
       }
     }
@@ -663,6 +763,16 @@ BarWidget {
         command: card.charging ? "charge-stop" : "charge-start"
         label: card.charging ? strings.t("action.chargeStop") : strings.t("action.chargeStart")
         iconText: "\u{F05F1}"
+      }
+      // With a cable in, "open" unlocks the connector, which also ends a charge.
+      Action {
+        visible: card.portKnown
+        vin: card.vin
+        readonly property bool close: !card.pluggedIn && card.details !== null && card.details.charge_port_door_open === true
+        command: close ? "charge-port-close" : "charge-port-open"
+        needsConfirm: card.charging
+        label: card.pluggedIn ? strings.t("action.unlockCable") : close ? strings.t("action.portClose") : strings.t("action.portOpen")
+        iconText: "\u{F151C}"
       }
       Action {
         vin: card.vin

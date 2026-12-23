@@ -48,9 +48,16 @@ doing, temperatures, and whether it is locked and closed. The buttons under it:
 - **Lock / Unlock**, **Climate on / off**, **Sentry on / off**, **Vent / Close windows**
 - **Start / Stop charging**, when the car is plugged in
 - **− / +** step the charge limit by 5%; it is sent when you stop clicking
+- A second **− / +** steps the charging current by 1 A while the car is plugged in, next
+  to what the charger is delivering (power, current, time to full)
+- **Open / Close charge port**; with a cable plugged in it becomes **Unlock cable**
 - **Wake**, when the car is asleep
 
-Unlock and Vent open the car, so they ask "Sure?" and need a second click.
+After a command the widget reads the car right away, then again 20 seconds and a minute
+later, because a car takes a while to act (a new charging current ramps in).
+
+Unlock and Vent open the car, so they ask "Sure?" and need a second click. So does
+Unlock cable while the car is charging, because it ends the charge.
 
 ## Reorder and hide cars
 
