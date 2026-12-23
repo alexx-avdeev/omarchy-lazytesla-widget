@@ -53,6 +53,9 @@ doing, temperatures, and whether it is locked and closed. The buttons under it:
 - **Open / Close charge port**; with a cable plugged in it becomes **Unlock cable**
 - **Wake**, when the car is asleep
 
+After a command the widget reads the car right away, then again 20 seconds and a minute
+later, because a car takes a while to act (a new charging current ramps in).
+
 Unlock and Vent open the car, so they ask "Sure?" and need a second click. So does
 Unlock cable while the car is charging, because it ends the charge.
 

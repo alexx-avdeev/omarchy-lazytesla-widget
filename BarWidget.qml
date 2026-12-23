@@ -332,6 +332,21 @@ BarWidget {
       root.busyVin = ""
       // The car is awake now, so this read shows what the command did.
       root.refresh()
+      settleTimer.left = 2
+      settleTimer.interval = 20000
+      settleTimer.restart()
+    }
+  }
+
+  // A car takes up to a minute to act on a command (a new charging current ramps in),
+  // so the read right after it can still show the old numbers. Read twice more.
+  Timer {
+    id: settleTimer
+    property int left: 0
+    onTriggered: {
+      root.refresh()
+      left--
+      if (left > 0) { interval = 40000; restart() }
     }
   }
 
