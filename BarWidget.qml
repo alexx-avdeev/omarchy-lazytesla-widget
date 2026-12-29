@@ -38,6 +38,13 @@ BarWidget {
   // Charging current being stepped to, before it is sent.
   property string ampsVin: ""
   property int ampsTarget: 0
+  // The car whose comfort panel is open.
+  property string comfortVin: ""
+  // Seat heat levels being clicked to, by seat, before they are sent.
+  property string seatVin: ""
+  property var seatPending: ({})
+  // Commands waiting for the one in flight: lazytesla runs one at a time.
+  property var queue: []
 
   readonly property bool ready: snapshot !== null && snapshot.ok === true
   // Every car lazytesla reported, in the user's order; `vehicles` leaves out the hidden ones.
@@ -54,7 +61,9 @@ BarWidget {
   readonly property var orderList: orderOverride !== null ? orderOverride : vinList(root.settings && root.settings.vehicleOrder)
   readonly property var hiddenList: hiddenOverride !== null ? hiddenOverride : vinList(root.settings && root.settings.hiddenVehicles)
   onSettingsChanged: { orderOverride = null; hiddenOverride = null }
-  readonly property bool busy: runner.running
+  // Set when a command is handed to the runner, which only reports `running` a moment later.
+  property bool sending: false
+  readonly property bool busy: sending || runner.running
   readonly property int refreshSec: clampSetting("refreshIntervalSec", 300, 3600, 900)
   readonly property int lowBattery: clampSetting("lowBatteryPercent", 5, 50, 20)
   readonly property string binary: {
@@ -68,7 +77,7 @@ BarWidget {
 
   readonly property bool opened: popupOpen
   function open() { popupOpen = true; refreshIfStale() }
-  function close() { popupOpen = false; confirming = ""; organizing = false }
+  function close() { popupOpen = false; confirming = ""; organizing = false; comfortVin = "" }
 
   function vinList(value) {
     return String(value || "").toUpperCase().split(/[\s,]+/).filter(function(vin, i, all) {
@@ -147,12 +156,38 @@ BarWidget {
     root.messageVin = vin
     root.message = text || ""
     root.messageIsError = false
+    root.sending = true
     runner.command = lazytesla(args)
     runner.running = true
   }
 
+  // `extra` is one argument or a list of them.
   function runCommand(vin, command, extra) {
-    send(vin, ["run", vin, command].concat(extra === undefined ? [] : [String(extra)]), "")
+    var more = extra === undefined ? [] : (Array.isArray(extra) ? extra : [extra]).map(String)
+    send(vin, ["run", vin, command].concat(more), "")
+  }
+
+  // Run a command now, or after the ones already going.
+  function enqueue(vin, command, extra) {
+    root.queue = root.queue.concat([{ vin: vin, command: command, extra: extra }])
+    drain()
+  }
+
+  function drain() {
+    if (root.busy || root.queue.length === 0) return
+    var next = root.queue[0]
+    root.queue = root.queue.slice(1)
+    runCommand(next.vin, next.command, next.extra)
+  }
+
+  // The Tesla app's order: off, high, medium, low, off.
+  function stepSeat(vin, seat, level) {
+    var pending = root.seatVin === vin ? Object.assign({}, root.seatPending) : {}
+    var current = seat in pending ? pending[seat] : level
+    pending[seat] = current <= 0 ? 3 : current - 1
+    root.seatVin = vin
+    root.seatPending = pending
+    seatTimer.restart()
   }
 
   // Unlocking and venting open the car, so they take two clicks.
@@ -257,6 +292,14 @@ BarWidget {
     return parts.join(" · ")
   }
 
+  // lazytesla's name for a seat's heater level in a car's details.
+  function seatField(seat) {
+    return ({ "front-left": "seat_heater_left", "front-right": "seat_heater_right", "rear-left": "seat_heater_rear_left",
+      "rear-center": "seat_heater_rear_center", "rear-right": "seat_heater_rear_right" })[seat] || ""
+  }
+
+  function known(value) { return value !== null && value !== undefined }
+
   function windowsOpen(details) {
     return [details.fd_window, details.fp_window, details.rd_window, details.rp_window].some(function(w) { return Number(w) > 0 })
   }
@@ -292,6 +335,22 @@ BarWidget {
     }
   }
 
+  // Sends the seat heat levels once the clicking stops, one command per changed seat.
+  Timer {
+    id: seatTimer
+    interval: 1200
+    onTriggered: {
+      var vin = root.seatVin
+      var car = root.knownVehicles.filter(function(v) { return v.vin === vin })[0]
+      var details = car && car.details ? car.details : {}
+      for (var seat in root.seatPending) {
+        if (Number(details[root.seatField(seat)]) !== root.seatPending[seat])
+          root.enqueue(vin, "seat-heat", [seat, root.seatPending[seat]])
+      }
+      if (!root.busy) { root.seatVin = ""; root.seatPending = ({}) }
+    }
+  }
+
   // The same for the stepped charging current.
   Timer {
     id: ampsTimer
@@ -313,6 +372,8 @@ BarWidget {
         root.lastFetch = Date.now()
         root.now = Date.now()
         if (data && data.ok === true) { root.snapshot = data; root.errorKey = "" }
+        // The read after the seat commands shows their result: stop showing the targets.
+        if (!root.busy && root.queue.length === 0 && !seatTimer.running) { root.seatVin = ""; root.seatPending = ({}) }
         else {
           var known = ["missing", "config", "noauth", "auth", "offline"]
           root.errorKey = data && known.indexOf(data.error) >= 0 ? data.error : "other"
@@ -329,7 +390,10 @@ BarWidget {
     stdout: SplitParser { onRead: function(line) { root.handleLine(line) } }
     onRunningChanged: {
       if (running) return
+      root.sending = false
       root.busyVin = ""
+      // Start the next one after this handler: a Process can't be restarted from inside it.
+      if (root.queue.length > 0) { Qt.callLater(root.drain); return }
       // The car is awake now, so this read shows what the command did.
       root.refresh()
       settleTimer.left = 2
@@ -410,19 +474,85 @@ BarWidget {
     Label { text: parent.value; font.bold: true; color: parent.alert ? Commons.Color.warning : Commons.Color.popups.text }
   }
 
-  // A control button. Its label is always one of the widget's own strings.
-  component Action: Button {
+  // An action button that is only its icon until the pointer is on it, when it opens to
+  // show its label. Its label is always one of the widget's own strings.
+  component HoverButton: Item {
+    id: hover
+    property string label
+    property string iconText
+    // Open without the pointer, for a label that must be read ("Sure?").
+    property bool forceOpen: false
+    // Drawn in the accent color: the thing this button controls is on.
+    property bool lit: false
+    property color foreground: lit ? Commons.Color.accent : Commons.Color.popups.text
+    readonly property bool opened: forceOpen || inner.hot
+    signal clicked()
+    implicitWidth: inner.implicitWidth
+    implicitHeight: inner.implicitHeight
+    width: implicitWidth
+    height: implicitHeight
+    clip: true
+    opacity: enabled ? 1 : 0.45
+    Behavior on width {
+      NumberAnimation {
+        duration: Style.duration(hover.opened ? 160 : 110)
+        easing.type: Easing.Bezier
+        easing.bezierCurve: Style.easeOut
+      }
+    }
+    Button {
+      id: inner
+      bordered: true
+      foreground: hover.foreground
+      iconText: hover.iconText
+      text: hover.opened ? hover.label : ""
+      onClicked: hover.clicked()
+    }
+  }
+
+  component Action: HoverButton {
     property string vin
     property string command
     property bool needsConfirm: false
-    property string label
+    property string actionLabel
     readonly property bool asking: root.confirming === vin + "/" + command
-    bordered: true
     enabled: !root.busy
-    opacity: enabled ? 1 : 0.45
-    foreground: asking ? Commons.Color.urgent : Commons.Color.popups.text
-    text: asking ? strings.t("action.confirm") : label
+    forceOpen: asking
+    foreground: asking ? Commons.Color.urgent : lit ? Commons.Color.accent : Commons.Color.popups.text
+    label: asking ? strings.t("action.confirm") : actionLabel
     onClicked: needsConfirm ? root.confirmThenRun(vin, command) : root.runCommand(vin, command)
+  }
+
+  // One of a few named values, as a row of buttons with the current one marked.
+  component Choice: Row {
+    id: choice
+    property var options: []   // [{ value, label }], the labels the widget's own strings
+    property string current
+    signal picked(string value)
+    spacing: Style.space(4)
+    Repeater {
+      model: choice.options
+      Button {
+        required property var modelData
+        bordered: true
+        enabled: !root.busy
+        opacity: enabled ? 1 : 0.45
+        selected: modelData.value === choice.current
+        foreground: selected ? Commons.Color.accent : Commons.Color.popups.text
+        text: modelData.label
+        onClicked: if (!selected) choice.picked(modelData.value)
+      }
+    }
+  }
+
+  // A titled line of the comfort panel.
+  component ComfortLine: Item {
+    property string title
+    default property alias content: slot.data
+    width: parent ? parent.width : 0
+    height: Math.max(lineTitle.implicitHeight, slot.height)
+    Label { id: lineTitle; anchors.verticalCenter: parent.verticalCenter; opacity: 0.7; text: parent.title }
+    Row { id: slot; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; spacing: Style.space(4) }
   }
 
   // − value +, for a number that is sent once the clicking stops.
@@ -564,7 +694,23 @@ BarWidget {
       && details.charging_state !== "Disconnected"
     readonly property bool charging: details !== null && (details.charging_state === "Charging" || details.charging_state === "Starting")
     readonly property bool windowsOpen: details !== null && root.windowsOpen(details)
+    // An older lazytesla reports none of the comfort state: no panel then.
+    readonly property bool comfortKnown: details !== null && root.known(details.climate_keeper_mode)
+    readonly property bool comfortOpen: comfortKnown && root.comfortVin === vin
+    readonly property var seats: ["front-left", "front-right", "rear-left", "rear-center", "rear-right"].filter(function(seat) {
+      return details !== null && root.known(details[root.seatField(seat)])
+    })
+    readonly property bool wheelOn: details !== null && details.steering_wheel_heater === true
+    readonly property bool defrostOn: details !== null && Number(details.defrost_mode) >= 2
+    readonly property string keeper: details ? String(details.climate_keeper_mode || "off").toLowerCase() : "off"
+    readonly property string overheat: details ? ({ "on": "on", "fanonly": "fan" })[String(details.cabin_overheat_protection || "").toLowerCase()] || "off" : "off"
+    readonly property bool comfortOn: wheelOn || defrostOn || keeper !== "off" || seats.some(function(seat) { return seatLevel(seat) > 0 })
     spacing: Style.space(8)
+
+    function seatLevel(seat) {
+      if (root.seatVin === vin && seat in root.seatPending) return root.seatPending[seat]
+      return details ? Math.max(0, Math.min(3, Number(details[root.seatField(seat)]) || 0)) : 0
+    }
 
     function stepLimit(delta) {
       if (root.busy || limit <= 0) return
@@ -732,13 +878,10 @@ BarWidget {
       width: parent.width
       spacing: Style.space(6)
 
-      Button {
+      HoverButton {
         visible: !card.online
-        bordered: true
         enabled: !root.busy
-        opacity: enabled ? 1 : 0.45
-        foreground: Commons.Color.popups.text
-        text: strings.t("action.wake")
+        label: strings.t("action.wake")
         iconText: "\u{F0904}"
         onClicked: root.send(card.vin, ["wake", card.vin], strings.t("waking"))
       }
@@ -747,22 +890,32 @@ BarWidget {
         readonly property bool unlock: card.details !== null && card.details.locked !== false
         command: unlock ? "unlock" : "lock"
         needsConfirm: unlock
-        label: unlock ? strings.t("action.unlock") : strings.t("action.lock")
+        actionLabel: unlock ? strings.t("action.unlock") : strings.t("action.lock")
         iconText: unlock ? "\u{F0FC6}" : "\u{F033E}"
       }
       Action {
         vin: card.vin
         readonly property bool on: card.details !== null && card.details.climate_on === true
         command: on ? "climate-off" : "climate-on"
-        label: on ? strings.t("action.climateOff") : strings.t("action.climateOn")
+        lit: on
+        actionLabel: on ? strings.t("action.climateOff") : strings.t("action.climateOn")
         iconText: on ? "\u{F081D}" : "\u{F0210}"
       }
       Action {
         visible: card.pluggedIn
         vin: card.vin
         command: card.charging ? "charge-stop" : "charge-start"
-        label: card.charging ? strings.t("action.chargeStop") : strings.t("action.chargeStart")
+        lit: card.charging
+        actionLabel: card.charging ? strings.t("action.chargeStop") : strings.t("action.chargeStart")
         iconText: "\u{F05F1}"
+      }
+      HoverButton {
+        visible: card.comfortKnown
+        lit: card.comfortOn
+        forceOpen: card.comfortOpen
+        label: strings.t("comfort")
+        iconText: "\u{F0FA6}"
+        onClicked: root.comfortVin = card.comfortOpen ? "" : card.vin
       }
       // With a cable in, "open" unlocks the connector, which also ends a charge.
       Action {
@@ -771,22 +924,101 @@ BarWidget {
         readonly property bool close: !card.pluggedIn && card.details !== null && card.details.charge_port_door_open === true
         command: close ? "charge-port-close" : "charge-port-open"
         needsConfirm: card.charging
-        label: card.pluggedIn ? strings.t("action.unlockCable") : close ? strings.t("action.portClose") : strings.t("action.portOpen")
+        actionLabel: card.pluggedIn ? strings.t("action.unlockCable") : close ? strings.t("action.portClose") : strings.t("action.portOpen")
         iconText: "\u{F151C}"
       }
       Action {
         vin: card.vin
         readonly property bool on: card.details !== null && card.details.sentry_mode === true
         command: on ? "sentry-off" : "sentry-on"
-        label: on ? strings.t("action.sentryOff") : strings.t("action.sentryOn")
+        lit: on
+        actionLabel: on ? strings.t("action.sentryOff") : strings.t("action.sentryOn")
         iconText: "\u{F0F83}"
       }
       Action {
         vin: card.vin
         command: card.windowsOpen ? "close-windows" : "vent-windows"
         needsConfirm: !card.windowsOpen
-        label: card.windowsOpen ? strings.t("action.closeWindows") : strings.t("action.vent")
+        actionLabel: card.windowsOpen ? strings.t("action.closeWindows") : strings.t("action.vent")
         iconText: card.windowsOpen ? "\u{F11DB}" : "\u{F11DC}"
+      }
+    }
+
+    Column {
+      visible: card.comfortOpen
+      width: parent.width
+      spacing: Style.space(6)
+
+      ComfortLine {
+        visible: card.seats.length > 0
+        title: strings.t("comfort.seats")
+        Repeater {
+          model: card.seats
+          Button {
+            required property string modelData
+            readonly property int level: card.seatLevel(modelData)
+            readonly property bool pending: root.seatVin === card.vin && modelData in root.seatPending
+            bordered: true
+            selected: level > 0
+            foreground: level > 0 || pending ? Commons.Color.accent : Commons.Color.popups.text
+            tooltipText: strings.t("seat." + modelData)
+            text: strings.t("seat.short." + modelData) + " " + "●".repeat(level) + "○".repeat(3 - level)
+            onClicked: root.stepSeat(card.vin, modelData, level)
+          }
+        }
+      }
+      ComfortLine {
+        title: strings.t("comfort.heat")
+        Action {
+          visible: card.details !== null && root.known(card.details.steering_wheel_heater)
+          vin: card.vin
+          command: card.wheelOn ? "wheel-heat-off" : "wheel-heat-on"
+          lit: card.wheelOn
+          forceOpen: true
+          actionLabel: strings.t("comfort.wheel")
+          iconText: "\u{F04D4}"
+        }
+        Action {
+          vin: card.vin
+          command: card.defrostOn ? "defrost-off" : "defrost-on"
+          lit: card.defrostOn
+          forceOpen: true
+          actionLabel: strings.t("comfort.defrost")
+          iconText: "\u{F0D61}"
+        }
+      }
+      ComfortLine {
+        title: strings.t("comfort.keeper")
+        Choice {
+          current: card.keeper
+          options: [
+            { value: "off", label: strings.t("off") },
+            { value: "keep", label: strings.t("keeper.keep") },
+            { value: "dog", label: strings.t("keeper.dog") },
+            { value: "camp", label: strings.t("keeper.camp") }
+          ]
+          onPicked: function(value) { root.runCommand(card.vin, "climate-keeper", value) }
+        }
+      }
+      ComfortLine {
+        title: strings.t("comfort.overheat")
+        Choice {
+          current: card.overheat
+          options: [
+            { value: "off", label: strings.t("off") },
+            { value: "on", label: strings.t("on") }
+          ].concat(card.details !== null && (card.details.supports_fan_only_cabin_overheat_protection === true || card.overheat === "fan")
+            ? [{ value: "fan", label: strings.t("overheat.fan") }] : [])
+          onPicked: function(value) { root.runCommand(card.vin, "overheat-protection", value) }
+        }
+      }
+      Label {
+        visible: card.details !== null && card.details.climate_on !== true
+        width: parent.width
+        wrapMode: Text.Wrap
+        font.pixelSize: Style.font.caption
+        opacity: 0.6
+        text: strings.t("comfort.needsClimate")
       }
     }
 
