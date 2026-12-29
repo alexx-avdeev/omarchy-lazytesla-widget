@@ -39,11 +39,14 @@ If the icon doesn't appear, run `omarchy-restart-shell`.
 | Middle click | Refreshes now |
 | Right click | Opens the lazytesla terminal UI |
 
-The bar shows one car's battery percent, with a bolt while it charges, and turns to
-your theme's urgent color when the battery is low and the car isn't charging.
+The bar shows one car's battery percent, with a bolt and the time left while it charges,
+and turns to your theme's urgent color when the battery is low and the car isn't charging.
 
 Each car on the card has its battery, range and charge limit, what the charger is
-doing, temperatures, and whether it is locked and closed. The buttons under it:
+doing, temperatures, and whether it is locked and closed. A line of small print adds
+any door or trunk left open, tire pressures (in the unit the car uses, with a warning
+when the car flags one as low), the odometer, and a software update that is waiting.
+The buttons under it:
 
 - **Lock / Unlock**, **Climate on / off**, **Sentry on / off**, **Vent / Close windows**
 - **Start / Stop charging**, when the car is plugged in
@@ -94,6 +97,7 @@ So the widget is careful:
 omarchy bar set alexx-avdeev.lazytesla refreshIntervalSec 1800   # 300 to 3600
 omarchy bar set alexx-avdeev.lazytesla vehicle "Model Y"         # name or VIN for the bar
 omarchy bar set alexx-avdeev.lazytesla lowBatteryPercent 20
+omarchy bar set alexx-avdeev.lazytesla showTimeToFull false      # hide the time left in the bar
 omarchy bar set alexx-avdeev.lazytesla lazyteslaPath /path/to/lazytesla
 omarchy bar set alexx-avdeev.lazytesla vehicleOrder "VIN1,VIN2"   # what Organize cars saves
 omarchy bar set alexx-avdeev.lazytesla hiddenVehicles "VIN2"
