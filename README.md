@@ -51,6 +51,12 @@ doing, temperatures, and whether it is locked and closed. The buttons under it:
 - A second **− / +** steps the charging current by 1 A while the car is plugged in, next
   to what the charger is delivering (power, current, time to full)
 - **Open / Close charge port**; with a cable plugged in it becomes **Unlock cable**
+- **Comfort** opens a panel for that car:
+  - **Seat heat**, one button per heated seat. A click steps it the way the Tesla app
+    does: off, high, medium, low, off. It is sent when you stop clicking.
+  - **Steering wheel** heat and **Max defrost**
+  - **Keep climate on**: Off, Keep, Dog or Camp
+  - **Overheat protection**: Off, On, and Fan only where the car supports it
 - **Wake**, when the car is asleep
 
 After a command the widget reads the car right away, then again 20 seconds and a minute
