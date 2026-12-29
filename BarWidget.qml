@@ -372,14 +372,14 @@ BarWidget {
         root.lastFetch = Date.now()
         root.now = Date.now()
         if (data && data.ok === true) { root.snapshot = data; root.errorKey = "" }
-        // The read after the seat commands shows their result: stop showing the targets.
-        if (!root.busy && root.queue.length === 0 && !seatTimer.running) { root.seatVin = ""; root.seatPending = ({}) }
         else {
           var known = ["missing", "config", "noauth", "auth", "offline"]
           root.errorKey = data && known.indexOf(data.error) >= 0 ? data.error : "other"
           // Keep the last good status when only the network failed.
           if (root.errorKey !== "offline") root.snapshot = null
         }
+        // The read after the seat commands shows their result: stop showing the targets.
+        if (!root.busy && root.queue.length === 0 && !seatTimer.running) { root.seatVin = ""; root.seatPending = ({}) }
         if (root.refreshAgain) { root.refreshAgain = false; root.refresh() }
       }
     }
