@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "alexx-avdeev.lazytesla",
   "name": "LazyTesla",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "author": "alexx-avdeev",
   "license": "MIT",
   "description": "Your Tesla in the bar: battery, charging, climate and locks, through lazytesla",
@@ -27,6 +27,7 @@
       "refreshIntervalSec": 900,
       "vehicle": "",
       "lowBatteryPercent": 20,
+      "showTimeToFull": true,
       "lazyteslaPath": "lazytesla",
       "vehicleOrder": "",
       "hiddenVehicles": ""
@@ -72,6 +73,13 @@
         "step": 5,
         "defaultValue": 20,
         "description": "At or below this the bar label turns to the urgent color."
+      },
+      {
+        "key": "showTimeToFull",
+        "type": "boolean",
+        "label": "Time to full in the bar",
+        "defaultValue": true,
+        "description": "While the car charges, show how long until it is done next to the battery percent."
       },
       {
         "key": "lazyteslaPath",

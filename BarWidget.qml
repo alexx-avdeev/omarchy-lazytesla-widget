@@ -74,6 +74,13 @@ BarWidget {
   readonly property int barBattery: batteryOf(barVehicle)
   readonly property bool barCharging: barVehicle !== null && barVehicle.details
     && barVehicle.details.charging_state === "Charging"
+  readonly property bool showTimeToFull: !root.settings || root.settings.showTimeToFull !== false
+  // Minutes until the bar's car is charged, or 0 when it isn't charging or doesn't say.
+  readonly property int barMinutesLeft: {
+    if (!barCharging) return 0
+    var left = Number(barVehicle.details.minutes_to_full_charge)
+    return isFinite(left) && left > 0 ? Math.min(Math.round(left), 5999) : 0
+  }
 
   readonly property bool opened: popupOpen
   function open() { popupOpen = true; refreshIfStale() }
@@ -280,6 +287,48 @@ BarWidget {
     return strings.t("dur.hm").arg(Commons.I18n.formatNumber(h)).arg(Commons.I18n.formatNumber(m))
   }
 
+  // A duration short enough for the bar: "1h 35m".
+  function shortDuration(minutes) {
+    var h = Math.floor(minutes / 60), m = minutes % 60
+    if (h === 0) return strings.t("short.m").arg(Commons.I18n.formatNumber(m))
+    if (m === 0) return strings.t("short.h").arg(Commons.I18n.formatNumber(h))
+    return strings.t("short.hm").arg(Commons.I18n.formatNumber(h)).arg(Commons.I18n.formatNumber(m))
+  }
+
+  // The doors and trunks that are open, by the keys of their names.
+  function openClosures(details) {
+    var fields = [["driver_front_door_open", "df"], ["passenger_front_door_open", "pf"], ["driver_rear_door_open", "dr"],
+      ["passenger_rear_door_open", "pr"], ["frunk_open", "ft"], ["trunk_open", "rt"]]
+    return fields.filter(function(f) { return details[f[0]] === true }).map(function(f) { return f[1] })
+  }
+
+  // "41 · 42 · 41 · 42 psi" in the unit the car displays, or "" when a pressure is missing.
+  function tiresText(details) {
+    var bar = String(details.tire_pressure_units || "").toLowerCase() === "bar"
+    var values = []
+    var fields = ["tire_pressure_fl", "tire_pressure_fr", "tire_pressure_rl", "tire_pressure_rr"]
+    for (var i = 0; i < fields.length; i++) {
+      var p = Number(details[fields[i]])
+      if (!root.known(details[fields[i]]) || !isFinite(p) || p <= 0 || p > 10) return ""
+      values.push(bar ? Commons.I18n.formatNumber(p, 1) : Commons.I18n.formatNumber(Math.round(p * 14.5037738)))
+    }
+    return strings.t(bar ? "tires.bar" : "tires.psi").arg(values.join(" · "))
+  }
+
+  // The software update that is waiting, or "" when there is none.
+  function updateText(details) {
+    var status = String(details.software_update_status || "")
+    if (status === "") return ""
+    var keys = { "available": "available", "scheduled": "scheduled", "downloading": "downloading",
+      "downloading_wifi_wait": "wifi", "installing": "installing" }
+    var key = keys[status] || "other"
+    var percent = Number(key === "installing" ? details.software_update_install_percent : details.software_update_download_percent)
+    var text = strings.t("update." + key).arg(root.clip(details.software_update_version, 24))
+    if (key === "downloading" || key === "installing")
+      text = text.arg(Commons.I18n.formatNumber(isFinite(percent) ? Math.max(0, Math.min(100, Math.round(percent))) : 0))
+    return text.replace(/\s+/g, " ").trim()
+  }
+
   // What the charger is delivering, as separate facts: "7 kW · 32 A · 1 h 35 min to full".
   function chargerText(details) {
     var parts = []
@@ -422,10 +471,12 @@ BarWidget {
     bar: root.bar
     text: root.barBattery >= 0
       ? (root.barCharging ? "\u{F0B6C} \u{F140B}" : "\u{F0B6C} ") + Commons.I18n.formatNumber(root.barBattery) + "%"
+        + (root.showTimeToFull && root.barMinutesLeft > 0 ? " " + root.shortDuration(root.barMinutesLeft) : "")
       : "\u{F0B6C}"
     active: root.barBattery >= 0 && root.barBattery <= root.lowBattery && !root.barCharging
     tooltipText: root.popupOpen ? "" : (root.barVehicle !== null && root.barBattery >= 0
       ? strings.t("tooltip.vehicle").arg(root.plain(root.barVehicle.display_name)).arg(Commons.I18n.formatNumber(root.barBattery))
+        + (root.barMinutesLeft > 0 ? " · " + strings.t("charger.left").arg(root.duration(root.barMinutesLeft)) : "")
       : strings.t("tooltip"))
     onPressed: function(mouseButton) {
       if (mouseButton === Qt.MiddleButton) root.refresh()
@@ -870,6 +921,51 @@ BarWidget {
           pending: root.ampsVin === card.vin
           label: strings.t("amps").arg(Commons.I18n.formatNumber(card.shownAmps))
           onStep: function(delta) { card.stepAmps(delta) }
+        }
+      }
+
+      // Things to read, not to change: what is open, tires, odometer, a waiting update.
+      Flow {
+        id: facts
+        readonly property var open: card.details ? root.openClosures(card.details) : []
+        readonly property string tires: card.details ? root.tiresText(card.details) : ""
+        readonly property real odometer: card.details && root.known(card.details.odometer) ? Number(card.details.odometer) || 0 : 0
+        readonly property string update: card.details ? root.updateText(card.details) : ""
+        visible: open.length > 0 || tires !== "" || odometer > 0 || update !== ""
+        width: parent.width
+        spacing: Style.space(4)
+        Label {
+          visible: facts.open.length > 0
+          width: Math.min(implicitWidth, facts.width)
+          elide: Text.ElideRight
+          rightPadding: Style.space(10)
+          font.pixelSize: Style.font.caption
+          color: Commons.Color.warning
+          text: strings.t("closure.open").arg(facts.open.map(function(key) { return strings.t("closure." + key) }).join(", "))
+        }
+        Label {
+          visible: facts.tires !== ""
+          rightPadding: Style.space(10)
+          font.pixelSize: Style.font.caption
+          readonly property bool low: card.details !== null && card.details.tire_pressure_warning === true
+          color: low ? Commons.Color.warning : Commons.Color.popups.text
+          opacity: low ? 1 : 0.7
+          text: low ? strings.t("tires.low").arg(facts.tires) : facts.tires
+        }
+        Label {
+          visible: facts.odometer > 0
+          rightPadding: Style.space(10)
+          font.pixelSize: Style.font.caption
+          opacity: 0.7
+          text: strings.t("odometer.mi").arg(Math.round(facts.odometer).toLocaleString(Qt.locale(Commons.I18n.formatLocale), "f", 0))
+        }
+        Label {
+          visible: facts.update !== ""
+          width: Math.min(implicitWidth, facts.width)
+          elide: Text.ElideRight
+          font.pixelSize: Style.font.caption
+          color: Commons.Color.accent
+          text: facts.update
         }
       }
     }
