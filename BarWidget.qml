@@ -82,8 +82,8 @@ BarWidget {
   property int leftOpenMs: 600000
   // What the last read said about each car, by VIN.
   property var seen: ({})
-  // When this widget last sent a command: a change right after it is the user's own doing.
-  property double commandAt: 0
+  // When this widget was last told to stop a car's charging, by VIN: that stop isn't news.
+  property var userStopped: ({})
   readonly property bool showTimeToFull: !root.settings || root.settings.showTimeToFull !== false
   // Minutes until the bar's car is charged, or 0 when it isn't charging or doesn't say.
   readonly property int barMinutesLeft: {
@@ -174,7 +174,11 @@ BarWidget {
     root.message = text || ""
     root.messageIsError = false
     root.sending = true
-    root.commandAt = Date.now()
+    if (args.indexOf("charge-stop") >= 0 || args.indexOf("charge-port-open") >= 0) {
+      var stopped = Object.assign({}, root.userStopped)
+      stopped[vin] = Date.now()
+      root.userStopped = stopped
+    }
     runner.command = lazytesla(args)
     runner.running = true
   }
@@ -365,8 +369,9 @@ BarWidget {
   }
 
   // Unlocked, an open door or trunk, open windows: what an empty car should not be.
-  function leftOpenIssues(details) {
-    if (details.user_present !== false) return []
+  // A sleeping car's "someone is in it" is left over from its last report: nobody is.
+  function leftOpenIssues(details, asleep) {
+    if (!root.known(details.user_present) || (details.user_present !== false && !asleep)) return []
     var issues = []
     if (details.locked === false) issues.push(strings.t("notify.unlocked"))
     var open = openClosures(details)
@@ -396,9 +401,11 @@ BarWidget {
       var v = list[i]
       if (!v || !root.validVin(v.vin)) continue
       var prev = root.seen[v.vin] || null
-      if (!v.details || root.hiddenList.indexOf(v.vin) >= 0) { if (prev) next[v.vin] = prev; continue }
+      // A hidden car is forgotten, so the first read after it is shown again is a new baseline.
+      if (root.hiddenList.indexOf(v.vin) >= 0) continue
+      if (!v.details) { if (prev) next[v.vin] = prev; continue }
       var d = v.details
-      var issues = leftOpenIssues(d)
+      var issues = leftOpenIssues(d, String(v.state) === "asleep")
       var cur = {
         charging: String(d.charging_state || ""),
         tireLow: d.tire_pressure_warning === true,
@@ -410,9 +417,11 @@ BarWidget {
       if (root.notifyOn && prev) {
         var level = Commons.I18n.formatNumber(batteryOf(v))
         var wasCharging = prev.charging === "Charging" || prev.charging === "Starting"
+        // The car can take a while to report a stop the user asked for, but not half an hour.
+        var askedToStop = now - (Number(root.userStopped[v.vin]) || 0) < 1800000
         if (wasCharging && cur.charging === "Complete")
           notify(v, "notify.chargeDone", strings.t("notify.chargeDone.body").arg(level))
-        else if (wasCharging && (cur.charging === "Stopped" || cur.charging === "NoPower") && now - root.commandAt > 120000)
+        else if (wasCharging && (cur.charging === "Stopped" || cur.charging === "NoPower") && !askedToStop)
           notify(v, "notify.chargeStopped", strings.t("notify.chargeStopped.body").arg(level)
             .arg(Commons.I18n.formatNumber(Number(d.charge_limit_soc) || 0)))
         if (cur.tireLow && !prev.tireLow) notify(v, "notify.tires", tiresText(d))
@@ -422,6 +431,11 @@ BarWidget {
       if (root.notifyOn && root.notifyLeftOpen && cur.open && !cur.told && now - cur.since >= root.leftOpenMs) {
         notify(v, "notify.leftOpen", issues.join(" · "))
         cur.told = true
+      }
+      if (cur.charging !== "Charging" && cur.charging !== "Starting" && v.vin in root.userStopped) {
+        var left = Object.assign({}, root.userStopped)
+        delete left[v.vin]
+        root.userStopped = left
       }
       next[v.vin] = cur
     }
