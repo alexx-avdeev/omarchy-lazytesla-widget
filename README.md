@@ -80,6 +80,9 @@ notification when:
 - the car has stayed unlocked, or with a door, trunk or window open, for ten minutes
   with nobody in it
 
+A notification stays on screen until you dismiss it, so one that arrives while the screen
+is locked is still there when you come back.
+
 The first read after the bar starts only sets the baseline. A sleeping car is read from
 what it last told Tesla, so news about it arrives when the car next reports, and no
 sooner than the refresh interval. Hidden cars send nothing.

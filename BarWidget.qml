@@ -387,7 +387,9 @@ BarWidget {
 
   function notify(vehicle, headlineKey, body) {
     var name = notifyText(clip(vehicle.display_name, 40)) || strings.t("title")
-    Quickshell.execDetached([root.notifier, "--app-name", "LazyTesla", "-g", "\u{F0B6C}", "-u", "normal",
+    // Sticky: news about a car can arrive while the screen is locked, and must still be
+    // there when the user is back.
+    Quickshell.execDetached([root.notifier, "--app-name", "LazyTesla", "-g", "\u{F0B6C}", "-u", "normal", "--sticky",
       notifyText(strings.t(headlineKey).arg(name)), notifyText(body) || " "])
   }
 
