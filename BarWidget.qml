@@ -157,9 +157,10 @@ BarWidget {
   // what prompted this.
   function refresh(again) {
     if (fetcher.running || Shared.reading(Date.now())) { if (again === true) refreshAgain = true; return }
+    // Tesla bills reads: whatever asks, there is a ceiling on how often one is made. A
+    // read refused here that had to be new stays wanted, and is made after the next one.
+    if (!Shared.beginRead(Date.now())) { if (again === true) refreshAgain = true; return }
     refreshAgain = false
-    // Tesla bills reads: whatever asks, there is a ceiling on how often one is made.
-    if (!Shared.beginRead(Date.now())) return
     fetcher.command = lazytesla(["status"])
     fetcher.running = true
   }
@@ -182,6 +183,9 @@ BarWidget {
     if (!root.busy && root.queue.length === 0 && !seatTimer.running) { root.seatVin = ""; root.seatPending = ({}) }
     if (root.refreshAgain) Qt.callLater(root.retry)
   }
+
+  // One function object, made once, so the one unsubscribed is the one subscribed.
+  readonly property var readListener: function(data, when) { root.applyRead(data, when) }
 
   // The periodic read is due one interval after the last one any widget made.
   function armPoll() {
@@ -469,13 +473,13 @@ BarWidget {
   }
 
   Component.onCompleted: {
-    Shared.subscribe(root.applyRead)
+    Shared.subscribe(root.readListener)
     // A widget that starts after another (a monitor plugged in) begins with what is known.
     if (Shared.lastRead > 0 && Date.now() - Shared.lastRead < root.refreshSec * 1000) applyRead(Shared.lastData, Shared.lastRead)
     else if (Shared.claimAutoRead(Date.now(), root.refreshSec * 1000)) refresh()
     armPoll()
   }
-  Component.onDestruction: Shared.unsubscribe(root.applyRead)
+  Component.onDestruction: Shared.unsubscribe(root.readListener)
 
   Timer {
     id: pollTimer
