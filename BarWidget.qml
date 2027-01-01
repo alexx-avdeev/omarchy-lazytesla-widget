@@ -4,7 +4,7 @@ import Quickshell.Io
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
-import "NotifyState.js" as Shared
+import "Shared.js" as Shared
 
 // Tesla status and controls. The bar shows a car and one vehicle's battery; a
 // click opens a card with every vehicle and buttons for lock, climate, charging
@@ -148,15 +148,52 @@ BarWidget {
 
   // A different binary answers differently: ask again, after any read in flight.
   property bool refreshAgain: false
-  onBinaryChanged: { if (fetcher.running) refreshAgain = true; else refresh() }
+  onBinaryChanged: refresh(true)
 
   // `lazytesla status` reads a car that is online directly, and answers for a sleeping
   // one from what it last told Tesla. It never wakes a car.
-  function refresh() {
-    if (fetcher.running) return
+  // The widgets on every monitor share one read. While one is in flight, here or on
+  // another screen, `again` asks for a new one once it lands, for when it may predate
+  // what prompted this.
+  function refresh(again) {
+    if (fetcher.running || Shared.reading(Date.now())) { if (again === true) refreshAgain = true; return }
+    // Tesla bills reads: whatever asks, there is a ceiling on how often one is made. A
+    // read refused here that had to be new stays wanted, and is made after the next one.
+    if (!Shared.beginRead(Date.now())) { if (again === true) refreshAgain = true; return }
+    refreshAgain = false
     fetcher.command = lazytesla(["status"])
     fetcher.running = true
   }
+
+  // Makes the read that was asked for while another was in flight, if it is still wanted.
+  function retry() { if (root.refreshAgain) refresh(true) }
+
+  // Takes in a finished read, this widget's own or another monitor's.
+  function applyRead(data, when) {
+    root.lastFetch = when
+    root.now = Date.now()
+    if (data && data.ok === true) { root.snapshot = data; root.errorKey = "" }
+    else {
+      var known = ["missing", "config", "noauth", "auth", "offline"]
+      root.errorKey = data && known.indexOf(data.error) >= 0 ? data.error : "other"
+      // Keep the last good status when only the network failed.
+      if (root.errorKey !== "offline") root.snapshot = null
+    }
+    // The read after the seat commands shows their result: stop showing the targets.
+    if (!root.busy && root.queue.length === 0 && !seatTimer.running) { root.seatVin = ""; root.seatPending = ({}) }
+    if (root.refreshAgain) Qt.callLater(root.retry)
+  }
+
+  // One function object, made once, so the one unsubscribed is the one subscribed.
+  readonly property var readListener: function(data, when) { root.applyRead(data, when) }
+
+  // The periodic read is due one interval after the last one any widget made.
+  function armPoll() {
+    var period = root.refreshSec * 1000
+    pollTimer.interval = Math.max(1000, Math.min(period, Shared.lastAutoRead + period - Date.now()))
+    pollTimer.restart()
+  }
+  onRefreshSecChanged: armPoll()
 
   // Opening the card refreshes, but not more than once a minute: reads are billed.
   function refreshIfStale() { if (Date.now() - lastFetch > 60000) refresh() }
@@ -435,13 +472,21 @@ BarWidget {
     Shared.setSeen(next)
   }
 
-  Component.onCompleted: refresh()
+  Component.onCompleted: {
+    Shared.subscribe(root.readListener)
+    // A widget that starts after another (a monitor plugged in) begins with what is known.
+    if (Shared.lastRead > 0 && Date.now() - Shared.lastRead < root.refreshSec * 1000) applyRead(Shared.lastData, Shared.lastRead)
+    else if (Shared.claimAutoRead(Date.now(), root.refreshSec * 1000)) refresh()
+    armPoll()
+  }
+  Component.onDestruction: Shared.unsubscribe(root.readListener)
 
   Timer {
-    interval: root.refreshSec * 1000
-    running: true
-    repeat: true
-    onTriggered: root.refresh()
+    id: pollTimer
+    onTriggered: {
+      if (Shared.claimAutoRead(Date.now(), root.refreshSec * 1000)) root.refresh()
+      root.armPoll()
+    }
   }
 
   Timer {
@@ -496,22 +541,13 @@ BarWidget {
 
   Process {
     id: fetcher
+    onRunningChanged: if (!running) root.retry()
     stdout: StdioCollector {
       onStreamFinished: {
         var data = null
         try { data = JSON.parse(text) } catch (e) { data = null }
-        root.lastFetch = Date.now()
-        root.now = Date.now()
-        if (data && data.ok === true) { root.snapshot = data; root.errorKey = ""; root.checkNotifications(data) }
-        else {
-          var known = ["missing", "config", "noauth", "auth", "offline"]
-          root.errorKey = data && known.indexOf(data.error) >= 0 ? data.error : "other"
-          // Keep the last good status when only the network failed.
-          if (root.errorKey !== "offline") root.snapshot = null
-        }
-        // The read after the seat commands shows their result: stop showing the targets.
-        if (!root.busy && root.queue.length === 0 && !seatTimer.running) { root.seatVin = ""; root.seatPending = ({}) }
-        if (root.refreshAgain) { root.refreshAgain = false; root.refresh() }
+        if (data && data.ok === true) root.checkNotifications(data)
+        Shared.publish(data, Date.now())
       }
     }
   }
@@ -526,7 +562,7 @@ BarWidget {
       // Start the next one after this handler: a Process can't be restarted from inside it.
       if (root.queue.length > 0) { Qt.callLater(root.drain); return }
       // The car is awake now, so this read shows what the command did.
-      root.refresh()
+      root.refresh(true)
       settleTimer.left = 2
       settleTimer.interval = 20000
       settleTimer.restart()
