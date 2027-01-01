@@ -4,6 +4,7 @@ import Quickshell.Io
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
+import "NotifyState.js" as Shared
 
 // Tesla status and controls. The bar shows a car and one vehicle's battery; a
 // click opens a card with every vehicle and buttons for lock, climate, charging
@@ -80,10 +81,6 @@ BarWidget {
   property string notifier: "omarchy-notification-send"
   // How long a car has to stay unlocked or open, with nobody in it, before that is news.
   property int leftOpenMs: 600000
-  // What the last read said about each car, by VIN.
-  property var seen: ({})
-  // When this widget was last told to stop a car's charging, by VIN: that stop isn't news.
-  property var userStopped: ({})
   readonly property bool showTimeToFull: !root.settings || root.settings.showTimeToFull !== false
   // Minutes until the bar's car is charged, or 0 when it isn't charging or doesn't say.
   readonly property int barMinutesLeft: {
@@ -174,11 +171,8 @@ BarWidget {
     root.message = text || ""
     root.messageIsError = false
     root.sending = true
-    if (args.indexOf("charge-stop") >= 0 || args.indexOf("charge-port-open") >= 0) {
-      var stopped = Object.assign({}, root.userStopped)
-      stopped[vin] = Date.now()
-      root.userStopped = stopped
-    }
+    // A stop the user asked for isn't news, on this screen's widget or another's.
+    if (args.indexOf("charge-stop") >= 0 || args.indexOf("charge-port-open") >= 0) Shared.markStopped(vin, Date.now())
     runner.command = lazytesla(args)
     runner.running = true
   }
@@ -394,7 +388,8 @@ BarWidget {
   }
 
   // Compares each car with what the previous read said and tells the user what changed.
-  // The first read of a car only sets the baseline.
+  // The first read of a car only sets the baseline. The previous read may be another
+  // monitor's widget's: the state is shared, so each change is told once.
   function checkNotifications(data) {
     var list = Array.isArray(data.vehicles) ? data.vehicles.slice(0, 12) : []
     var next = {}
@@ -402,7 +397,7 @@ BarWidget {
     for (var i = 0; i < list.length; i++) {
       var v = list[i]
       if (!v || !root.validVin(v.vin)) continue
-      var prev = root.seen[v.vin] || null
+      var prev = Shared.seen[v.vin] || null
       // A hidden car is forgotten, so the first read after it is shown again is a new baseline.
       if (root.hiddenList.indexOf(v.vin) >= 0) continue
       if (!v.details) { if (prev) next[v.vin] = prev; continue }
@@ -420,7 +415,7 @@ BarWidget {
         var level = Commons.I18n.formatNumber(batteryOf(v))
         var wasCharging = prev.charging === "Charging" || prev.charging === "Starting"
         // The car can take a while to report a stop the user asked for, but not half an hour.
-        var askedToStop = now - (Number(root.userStopped[v.vin]) || 0) < 1800000
+        var askedToStop = now - (Number(Shared.userStopped[v.vin]) || 0) < 1800000
         if (wasCharging && cur.charging === "Complete")
           notify(v, "notify.chargeDone", strings.t("notify.chargeDone.body").arg(level))
         else if (wasCharging && (cur.charging === "Stopped" || cur.charging === "NoPower") && !askedToStop)
@@ -434,14 +429,10 @@ BarWidget {
         notify(v, "notify.leftOpen", issues.join(" · "))
         cur.told = true
       }
-      if (cur.charging !== "Charging" && cur.charging !== "Starting" && v.vin in root.userStopped) {
-        var left = Object.assign({}, root.userStopped)
-        delete left[v.vin]
-        root.userStopped = left
-      }
+      if (cur.charging !== "Charging" && cur.charging !== "Starting") Shared.clearStopped(v.vin)
       next[v.vin] = cur
     }
-    root.seen = next
+    Shared.setSeen(next)
   }
 
   Component.onCompleted: refresh()
