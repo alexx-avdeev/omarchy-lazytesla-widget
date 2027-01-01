@@ -107,6 +107,9 @@ So the widget is careful:
   reported it.
 - It checks every 15 minutes, when you open the card if the last check is more than a
   minute old, on a middle click, and after one of the buttons.
+- With several monitors the bar runs one copy of the widget on each. They share one
+  check between them, so a second screen does not double what Tesla bills.
+- Whatever asks, no more than ten checks start in any minute.
 - A car is woken only when you press **Wake** or one of the buttons that sends it a
   command.
 
