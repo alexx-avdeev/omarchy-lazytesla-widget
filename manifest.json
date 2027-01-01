@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "alexx-avdeev.lazytesla",
   "name": "LazyTesla",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "author": "alexx-avdeev",
   "license": "MIT",
   "description": "Your Tesla in the bar: battery, charging, climate and locks, through lazytesla",
@@ -28,6 +28,8 @@
       "vehicle": "",
       "lowBatteryPercent": 20,
       "showTimeToFull": true,
+      "notifications": true,
+      "notifyLeftOpen": true,
       "lazyteslaPath": "lazytesla",
       "vehicleOrder": "",
       "hiddenVehicles": ""
@@ -80,6 +82,20 @@
         "label": "Time to full in the bar",
         "defaultValue": true,
         "description": "While the car charges, show how long until it is done next to the battery percent."
+      },
+      {
+        "key": "notifications",
+        "type": "boolean",
+        "label": "Notifications",
+        "defaultValue": true,
+        "description": "Notify when charging finishes or stops early, a tire is low, or a software update is ready."
+      },
+      {
+        "key": "notifyLeftOpen",
+        "type": "boolean",
+        "label": "Notify when left open",
+        "defaultValue": true,
+        "description": "Also notify when a car has stayed unlocked or open for ten minutes with nobody in it."
       },
       {
         "key": "lazyteslaPath",

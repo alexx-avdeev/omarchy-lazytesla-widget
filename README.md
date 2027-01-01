@@ -68,6 +68,25 @@ later, because a car takes a while to act (a new charging current ramps in).
 Unlock and Vent open the car, so they ask "Sure?" and need a second click. So does
 Unlock cable while the car is charging, because it ends the charge.
 
+## Notifications
+
+The widget compares each read of a car with the one before and sends a desktop
+notification when:
+
+- charging finishes
+- charging stops before the limit (not when you stopped it from the widget)
+- the car flags a tire as low
+- a software update is ready to install
+- the car has stayed unlocked, or with a door, trunk or window open, for ten minutes
+  with nobody in it
+
+A notification stays on screen until you dismiss it, so one that arrives while the screen
+is locked is still there when you come back.
+
+The first read after the bar starts only sets the baseline. A sleeping car is read from
+what it last told Tesla, so news about it arrives when the car next reports, and no
+sooner than the refresh interval. Hidden cars send nothing.
+
 ## Reorder and hide cars
 
 The button at the top right of the card opens **Organize cars**. There, the arrows move
@@ -98,6 +117,8 @@ omarchy bar set alexx-avdeev.lazytesla refreshIntervalSec 1800   # 300 to 3600
 omarchy bar set alexx-avdeev.lazytesla vehicle "Model Y"         # name or VIN for the bar
 omarchy bar set alexx-avdeev.lazytesla lowBatteryPercent 20
 omarchy bar set alexx-avdeev.lazytesla showTimeToFull false      # hide the time left in the bar
+omarchy bar set alexx-avdeev.lazytesla notifications false       # no notifications at all
+omarchy bar set alexx-avdeev.lazytesla notifyLeftOpen false      # keep the rest, drop "left open"
 omarchy bar set alexx-avdeev.lazytesla lazyteslaPath /path/to/lazytesla
 omarchy bar set alexx-avdeev.lazytesla vehicleOrder "VIN1,VIN2"   # what Organize cars saves
 omarchy bar set alexx-avdeev.lazytesla hiddenVehicles "VIN2"
